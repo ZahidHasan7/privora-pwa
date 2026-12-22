@@ -1,0 +1,14 @@
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# Node
+node_modules/
+relay/dist/
+relay/relay-data/
+chat/*.privora
+chat/*.privora.tmp

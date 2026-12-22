@@ -1,0 +1,17 @@
+{
+  "name": "privora-chat",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test chat.test.mjs",
+    "test:postgres": "node --test e2ee.test.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "@signalapp/libsignal-client": "0.108.7",
+    "pg": "8.23.1"
+  }
+}

@@ -1,0 +1,313 @@
+package com.privora.app.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.privora.app.data.crypto.InviteCodec
+import com.privora.app.data.storage.EncryptedKeyValueStore
+import com.privora.app.data.storage.PersistentSignalProtocolStore
+import com.privora.app.domain.crypto.LibSignalProtocolEngine
+import com.privora.app.domain.model.PersistedConversation
+import com.privora.app.domain.model.StoredChatMessage
+import com.privora.app.domain.repository.PrivoraChatRepository
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.update
+import java.net.URI
+
+internal enum class AppScreen {
+    HOME,
+    CREATE_INVITE,
+    JOIN_INVITE,
+    CONVERSATION,
+    VERIFY,
+}
+
+internal data class PrivoraUiState(
+    val screen: AppScreen = AppScreen.HOME,
+    val relayUrl: String = "",
+    val inviteCode: String = "",
+    val generatedInviteCode: String = "",
+    val statusMessage: String = "Choose a relay address to begin.",
+    val statusIsError: Boolean = false,
+    val relayIsValid: Boolean = false,
+    val joinedRelayUrl: String? = null,
+    val isLoading: Boolean = false,
+    val isConversationActive: Boolean = false,
+    val isConnected: Boolean = false,
+    val draftMessage: String = "",
+    val messages: List<StoredChatMessage> = emptyList(),
+    val safetyNumber: String = "",
+)
+
+internal class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val keyValueStore = EncryptedKeyValueStore(application)
+    private val signalStore = PersistentSignalProtocolStore(keyValueStore)
+    private val signalEngine = LibSignalProtocolEngine(
+        store = signalStore,
+        keyValueStore = keyValueStore,
+    )
+    private val repository = PrivoraChatRepository(
+        keyValueStore = keyValueStore,
+        signalStore = signalStore,
+        signalEngine = signalEngine,
+        inviteCodec = InviteCodec(),
+    )
+
+    private val mutableState = MutableStateFlow(initialUiState(repository.restore()))
+    val state: StateFlow<PrivoraUiState> = mutableState.asStateFlow()
+    private var pollingJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            repository.conversation.collect { conversation ->
+                syncConversationState(conversation)
+                if (conversation != null) {
+                    startPolling()
+                } else {
+                    pollingJob?.cancel()
+                    pollingJob = null
+                }
+            }
+        }
+        if (repository.restore() != null) startPolling()
+    }
+
+    fun setRelayUrl(value: String) {
+        mutableState.update { current -> current.copy(relayUrl = value, relayIsValid = false) }
+    }
+
+    fun setInviteCode(value: String) {
+        mutableState.update { current -> current.copy(inviteCode = value, joinedRelayUrl = null) }
+    }
+
+    fun setDraftMessage(value: String) {
+        mutableState.update { current -> current.copy(draftMessage = value) }
+    }
+
+    fun navigate(screen: AppScreen) {
+        mutableState.update { current -> current.copy(screen = screen, statusIsError = false) }
+    }
+
+    fun validateRelay() {
+        val relayUrl = mutableState.value.relayUrl.trim()
+        val isValid = runCatching {
+            val uri = URI(relayUrl)
+            require(uri.scheme.equals("https", ignoreCase = true))
+            require(!uri.host.isNullOrBlank() && uri.userInfo == null)
+            require(uri.rawPath.isNullOrEmpty() || uri.rawPath == "/")
+            require(uri.rawQuery == null && uri.rawFragment == null)
+        }.isSuccess
+
+        mutableState.update { current ->
+            current.copy(
+                relayIsValid = isValid,
+                statusMessage = if (isValid) {
+                    "Relay address format is valid."
+                } else {
+                    "Enter an HTTPS relay origin only, without a path, query or fragment."
+                },
+                statusIsError = !isValid,
+            )
+        }
+    }
+
+    fun createInvitation() {
+        val relayUrl = mutableState.value.relayUrl.trim()
+        if (!isValidRelayUrl(relayUrl)) {
+            showError(IllegalArgumentException("Enter a valid HTTPS relay URL first."))
+            return
+        }
+        mutableState.update { it.copy(isLoading = true, statusIsError = false, statusMessage = "Creating encrypted invitation…") }
+        viewModelScope.launch {
+            runCatching { repository.createInvitation(relayUrl) }
+                .onSuccess { code ->
+                    mutableState.update { current ->
+                        current.copy(
+                            screen = AppScreen.CREATE_INVITE,
+                            generatedInviteCode = code,
+                            isLoading = false,
+                            statusIsError = false,
+                            statusMessage = "Invitation created. Share it privately; it expires after 24 hours.",
+                            relayIsValid = true,
+                        )
+                    }
+                    startPolling()
+                }
+                .onFailure(::showError)
+        }
+    }
+
+    fun joinInvitation() {
+        val inviteCode = mutableState.value.inviteCode.trim()
+        if (inviteCode.isBlank()) {
+            showError(IllegalArgumentException("Paste an invitation code first."))
+            return
+        }
+        mutableState.update { it.copy(isLoading = true, statusIsError = false, statusMessage = "Verifying invitation and establishing the Signal session…") }
+        viewModelScope.launch {
+            runCatching { repository.joinInvitation(inviteCode) }
+                .onSuccess { message ->
+                    mutableState.update { current ->
+                        current.copy(
+                            screen = AppScreen.CONVERSATION,
+                            isLoading = false,
+                            isConversationActive = true,
+                            statusMessage = message,
+                            statusIsError = false,
+                        )
+                    }
+                    startPolling()
+                }
+                .onFailure(::showError)
+        }
+    }
+
+    fun sendMessage() {
+        val text = mutableState.value.draftMessage
+        if (text.isBlank()) return
+        mutableState.update { it.copy(isLoading = true, statusIsError = false) }
+        viewModelScope.launch {
+            runCatching { repository.sendText(text) }
+                .onSuccess {
+                    mutableState.update { current ->
+                        current.copy(draftMessage = "", isLoading = false, statusIsError = false)
+                    }
+                }
+                .onFailure(::showError)
+        }
+    }
+
+    fun showVerification() {
+        mutableState.update { current ->
+            current.copy(screen = AppScreen.VERIFY, isLoading = true, safetyNumber = "", statusIsError = false)
+        }
+        viewModelScope.launch {
+            runCatching { repository.safetyNumber() }
+                .onSuccess { safetyNumber ->
+                    mutableState.update { current ->
+                        current.copy(
+                            safetyNumber = safetyNumber,
+                            isLoading = false,
+                            statusMessage = "Compare every digit with your contact using a separate trusted channel.",
+                            statusIsError = false,
+                        )
+                    }
+                }
+                .onFailure(::showError)
+        }
+    }
+
+    fun endConversation() {
+        mutableState.update { it.copy(isLoading = true, statusMessage = "Closing conversation…", statusIsError = false) }
+        viewModelScope.launch {
+            runCatching { repository.endConversation() }
+                .onSuccess {
+                    pollingJob?.cancel()
+                    pollingJob = null
+                    mutableState.value = PrivoraUiState(statusMessage = "Conversation ended. Device identity keys remain stored locally.")
+                }
+                .onFailure(::showError)
+        }
+    }
+
+    private fun startPolling() {
+        if (pollingJob?.isActive == true) return
+        pollingJob = viewModelScope.launch {
+            while (isActive) {
+                runCatching { repository.pollOnce() }
+                    .onFailure { error ->
+                        mutableState.update { current ->
+                            if (current.isConversationActive) current.copy(
+                                statusMessage = error.message ?: "Relay connection temporarily unavailable.",
+                                statusIsError = true,
+                            ) else current
+                        }
+                    }
+                delay(POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun syncConversationState(conversation: PersistedConversation?) {
+        if (conversation == null) {
+            mutableState.update { current ->
+                if (!current.isConversationActive) current
+                else current.copy(
+                    screen = AppScreen.HOME,
+                    isConversationActive = false,
+                    isConnected = false,
+                    generatedInviteCode = "",
+                    messages = emptyList(),
+                    safetyNumber = "",
+                    statusMessage = "The secure conversation has ended.",
+                    statusIsError = false,
+                )
+            }
+            return
+        }
+        mutableState.update { current ->
+            current.copy(
+                relayUrl = conversation.relayUrl,
+                generatedInviteCode = conversation.localInviteCode.orEmpty(),
+                screen = if (conversation.isConnected && !current.isConnected && current.screen != AppScreen.VERIFY) {
+                    AppScreen.CONVERSATION
+                } else {
+                    current.screen
+                },
+                isConversationActive = true,
+                isConnected = conversation.isConnected,
+                messages = conversation.messages,
+                statusMessage = when {
+                    conversation.localCloseRequested -> "Closing conversation. Waiting for relay cleanup to finish."
+                    conversation.isConnected -> "End-to-end encrypted session connected."
+                    conversation.localRole == ROLE_INVITER -> "Invitation is active. Waiting for the other device to join."
+                    else -> "Secure pairing started. Waiting for the inviter to confirm the session."
+                },
+                statusIsError = false,
+            )
+        }
+    }
+
+    private fun showError(error: Throwable) {
+        mutableState.update { current ->
+            current.copy(
+                statusMessage = error.message ?: "The requested action could not be completed.",
+                statusIsError = true,
+                isLoading = false,
+            )
+        }
+    }
+
+    private fun isValidRelayUrl(value: String): Boolean = runCatching {
+        val uri = URI(value)
+        uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank() &&
+            uri.userInfo == null && (uri.rawPath.isNullOrEmpty() || uri.rawPath == "/") &&
+            uri.rawQuery == null && uri.rawFragment == null
+    }.getOrDefault(false)
+
+    private fun initialUiState(conversation: PersistedConversation?): PrivoraUiState =
+        if (conversation == null) PrivoraUiState()
+        else PrivoraUiState(
+            screen = if (!conversation.isConnected && !conversation.localInviteCode.isNullOrBlank()) {
+                AppScreen.CREATE_INVITE
+            } else {
+                AppScreen.CONVERSATION
+            },
+            relayUrl = conversation.relayUrl,
+            statusMessage = "Restoring your encrypted conversation…",
+            isConversationActive = true,
+            isConnected = conversation.isConnected,
+            messages = conversation.messages,
+        )
+
+    private companion object {
+        const val POLL_INTERVAL_MS = 2_000L
+    }
+}
