@@ -25,10 +25,27 @@ import { SignalDevice } from './signal.js';
 const RELAY_ID_PATTERN = /^[A-Za-z0-9_-]{32}$/;
 const SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const PADDING_BLOCK_BYTES = 256;
-const MAX_MESSAGE_BYTES = 16 * 1024;
+const MAX_MESSAGE_BYTES = 256 * 1024;
+const MAX_VOICE_BYTES = 64 * 1024;
+const MAX_VOICE_SECONDS = 30;
+const MAX_IMAGE_BYTES = 128 * 1024;
+const VOICE_MIME_PATTERN = /^audio\/[A-Za-z0-9.+-]+(?:;\s*codecs=[A-Za-z0-9.,"_-]+)?$/;
+const IMAGE_MIME_PATTERN = /^image\/(jpeg|png|webp|gif)$/;
 const MAX_OUTBOX = 500;
 const MAX_HANDLED_IDS = 512;
 const MAX_MESSAGES = 5_000;
+// Saved picture and voice data on this device. Older items are removed first.
+export const MAX_MEDIA_BYTES = 8 * 1024 * 1024;
+export const MAX_MEDIA_ITEMS = 50;
+// The same reaction list is used by the Android client.
+export const REACTION_EMOJIS = ['👍', '😮', '😂', '😢', '🙏', '🔥'];
+const MAX_REACTION_TARGET_LENGTH = 64;
+// A shared message id lets both devices point a reaction at the same message.
+const MESSAGE_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+
+function incomingMessageId(payload, relayMessageId) {
+  return typeof payload.id === 'string' && MESSAGE_ID_PATTERN.test(payload.id) ? payload.id : relayMessageId;
+}
 
 const peerOf = (role) => (role === 'inviter' ? 'joiner' : 'inviter');
 const newId = () =>
@@ -36,6 +53,62 @@ const newId = () =>
 
 function boundedMessages(messages) {
   return messages.length > MAX_MESSAGES ? messages.slice(-MAX_MESSAGES) : messages;
+}
+
+function mediaSize(message) {
+  if (message?.kind === 'image' && typeof message.image === 'string') return message.image.length;
+  if (message?.kind === 'voice' && typeof message.audio === 'string') return message.audio.length;
+  return 0;
+}
+
+// Keeps the message row and its text, but removes the saved picture or audio data.
+function stripMedia(message) {
+  if (!mediaSize(message)) return message;
+  const { image, audio, mime, duration, ...rest } = message;
+  return { ...rest, mediaRemoved: true };
+}
+
+// Newest pictures and voice messages stay. Older ones lose their saved media data.
+export function pruneMedia(messages) {
+  if (!Array.isArray(messages)) return messages;
+  let bytes = 0;
+  let items = 0;
+  let changed = false;
+  const kept = new Array(messages.length);
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    const size = mediaSize(message);
+    if (!size) {
+      kept[index] = message;
+    } else if (items >= MAX_MEDIA_ITEMS || bytes + size > MAX_MEDIA_BYTES) {
+      kept[index] = stripMedia(message);
+      changed = true;
+    } else {
+      kept[index] = message;
+      bytes += size;
+      items += 1;
+    }
+  }
+  return changed ? kept : messages;
+}
+
+function pruneState(state) {
+  if (!Array.isArray(state.messages)) return state;
+  const messages = pruneMedia(state.messages);
+  return messages === state.messages ? state : { ...state, messages };
+}
+
+// Sets or removes the reaction on one message. An empty emoji removes it.
+function applyReaction(messages, targetId, emoji) {
+  let changed = false;
+  const next = messages.map((message) => {
+    if (message.id !== targetId || message.status === 'system') return message;
+    changed = true;
+    if (emoji) return { ...message, reaction: emoji };
+    const { reaction, ...rest } = message;
+    return rest;
+  });
+  return changed ? next : messages;
 }
 
 function parsePayload(plaintext) {
@@ -81,7 +154,7 @@ export class ConversationEngine {
 
   async _setState(next) {
     const stamped = {
-      ...next,
+      ...pruneState(next),
       rev: (this.state?.rev ?? next.rev ?? 0) + 1,
       updatedAt: Date.now(),
     };
@@ -105,14 +178,20 @@ export class ConversationEngine {
     };
   }
 
+  async _adopt(saved) {
+    const pruned = pruneState(saved);
+    if (pruned !== saved) await this.storage.set(pruned);
+    this.state = pruned;
+    this.device = await SignalDevice.load(pruned.role, pruned.signal);
+  }
+
   async init() {
     const saved = await this.storage.get();
     if (!saved) return null;
     if (saved.version !== 1 || (saved.role !== 'inviter' && saved.role !== 'joiner')) {
       throw new Error('Saved conversation data is damaged.');
     }
-    this.state = saved;
-    this.device = await SignalDevice.load(saved.role, saved.signal);
+    await this._adopt(saved);
     return this.state;
   }
 
@@ -133,11 +212,9 @@ export class ConversationEngine {
       if (this.state && saved.rev === this.state.rev && saved.updatedAt === this.state.updatedAt) {
         return false;
       }
-      this.state = saved;
-      this.device = await SignalDevice.load(saved.role, saved.signal);
+      await this._adopt(saved);
       this._emit();
-      return true;
-    });
+      return true;    });
   }
 
   createInvitation(relayUrl) {
@@ -250,11 +327,116 @@ export class ConversationEngine {
       if (!current.isConnected) throw new Error('The secure conversation is not connected yet.');
       const normalized = String(text).trim();
       if (!normalized) throw new Error('Enter a message first.');
-      if (utf8(normalized).length > MAX_MESSAGE_BYTES) throw new Error('Messages must be 16 KB or smaller.');
+      if (utf8(normalized).length > MAX_MESSAGE_BYTES) throw new Error('Messages must be 256 KB or smaller.');
+      const messageId = newId();
       await this._enqueuePayload(
-        { text: normalized },
-        { kind: 'message', messageText: normalized, messageId: newId() },
+        { text: normalized, id: messageId },
+        {
+          kind: 'message',
+          message: { id: messageId, text: normalized, outgoing: true, status: 'queued', time: Date.now() },
+        },
       );
+      await this._flushOutbox().catch(() => {});
+    });
+  }
+
+  sendImage({ data, mime }) {
+    return this._run(async () => {
+      const current = this._require();
+      if (!current.isConnected) throw new Error('The secure conversation is not connected yet.');
+      const imageMime = String(mime || '').trim().toLowerCase();
+      if (!IMAGE_MIME_PATTERN.test(imageMime)) throw new Error('Unsupported picture format.');
+      const imageData = String(data || '');
+      let bytes;
+      try {
+        bytes = fromBase64(imageData);
+      } catch {
+        throw new Error('The picture is damaged.');
+      }
+      if (!bytes.length) throw new Error('The picture is empty.');
+      if (bytes.length > MAX_IMAGE_BYTES) throw new Error('Pictures must be 128 KB or smaller.');
+      const messageId = newId();
+      await this._enqueuePayload(
+        { image: { mime: imageMime, data: imageData }, id: messageId },
+        {
+          kind: 'message',
+          message: {
+            id: messageId,
+            kind: 'image',
+            mime: imageMime,
+            image: imageData,
+            outgoing: true,
+            status: 'queued',
+            time: Date.now(),
+          },
+        },
+      );
+      await this._flushOutbox().catch(() => {});
+    });
+  }
+
+  sendVoice({ data, mime, duration }) {
+    return this._run(async () => {
+      const current = this._require();
+      if (!current.isConnected) throw new Error('The secure conversation is not connected yet.');
+      const audioMime = String(mime || '').trim();
+      if (!VOICE_MIME_PATTERN.test(audioMime)) throw new Error('Unsupported voice message format.');
+      const audioData = String(data || '');
+      let bytes;
+      try {
+        bytes = fromBase64(audioData);
+      } catch {
+        throw new Error('The voice message is damaged.');
+      }
+      if (!bytes.length) throw new Error('The recording was empty.');
+      if (bytes.length > MAX_VOICE_BYTES) throw new Error('Voice messages must be 64 KB or smaller.');
+      const seconds = Number(duration);
+      if (!Number.isFinite(seconds) || seconds <= 0 || seconds > MAX_VOICE_SECONDS + 2) {
+        throw new Error('Voice messages must be 30 seconds or shorter.');
+      }
+      const roundedSeconds = Math.round(seconds * 10) / 10;
+      const messageId = newId();
+      await this._enqueuePayload(
+        { voice: { mime: audioMime, duration: roundedSeconds, data: audioData }, id: messageId },
+        {
+          kind: 'message',
+          message: {
+            id: messageId,
+            kind: 'voice',
+            mime: audioMime,
+            duration: roundedSeconds,
+            audio: audioData,
+            outgoing: true,
+            status: 'queued',
+            time: Date.now(),
+          },
+        },
+      );
+      await this._flushOutbox().catch(() => {});
+    });
+  }
+
+  /** Sends a reaction to one message. The same emoji again removes it. */
+  sendReaction(targetId, emoji) {
+    return this._run(async () => {
+      const current = this._require();
+      if (!current.isConnected) throw new Error('The secure conversation is not connected yet.');
+      const target = current.messages.find(
+        (message) => message.id === targetId && message.status !== 'system',
+      );
+      if (!target) throw new Error('That message is no longer available.');
+      const requested = String(emoji || '');
+      if (requested && !REACTION_EMOJIS.includes(requested)) throw new Error('Unsupported reaction.');
+      const nextEmoji = requested && requested === target.reaction ? '' : requested;
+      await this._enqueuePayload(
+        { reaction: { target: targetId, emoji: nextEmoji } },
+        { kind: 'message' },
+      );
+      const latest = this._require();
+      await this._setState({
+        ...latest,
+        messages: applyReaction(latest.messages, targetId, nextEmoji),
+      });
       await this._flushOutbox().catch(() => {});
     });
   }
@@ -360,6 +542,19 @@ export class ConversationEngine {
     });
   }
 
+  /** Removes saved picture and voice data from this device. Messages stay. */
+  clearMedia() {
+    return this._run(async () => {
+      const current = this._require();
+      const before = current.messages;
+      const messages = before.map(stripMedia);
+      const removed = messages.filter((message, index) => message !== before[index]).length;
+      if (!removed) return 0;
+      await this._setState({ ...current, messages });
+      return removed;
+    });
+  }
+
   async _completePendingBind() {
     const initial = this.state;
     if (!initial?.pendingBind) return;
@@ -405,8 +600,7 @@ export class ConversationEngine {
     payload,
     {
       kind,
-      messageText = null,
-      messageId = null,
+      message = null,
       clearPendingBindAction = null,
       markCloseRequested = false,
     },
@@ -435,14 +629,9 @@ export class ConversationEngine {
       id: newId(),
       ciphertextBase64: toBase64(wire),
       kind,
-      messageId,
+      messageId: message?.id ?? null,
     };
-    const messages = messageText === null || messageId === null
-      ? current.messages
-      : boundedMessages([
-          ...current.messages,
-          { id: messageId, text: messageText, outgoing: true, status: 'queued', time: Date.now() },
-        ]);
+    const messages = message === null ? current.messages : boundedMessages([...current.messages, message]);
     const next = {
       ...current,
       outbox: [...current.outbox, packet],
@@ -534,14 +723,97 @@ export class ConversationEngine {
 
     if (payload.hello) return { ...base, isConnected: true };
 
+    if (payload.image && typeof payload.image === 'object') {
+      const image = payload.image;
+      const imageMime = typeof image.mime === 'string' ? image.mime.trim().toLowerCase() : '';
+      const imageData = typeof image.data === 'string' ? image.data : '';
+      let bytes = null;
+      try {
+        bytes = fromBase64(imageData);
+      } catch {
+        bytes = null;
+      }
+      if (IMAGE_MIME_PATTERN.test(imageMime) && bytes && bytes.length > 0 && bytes.length <= MAX_IMAGE_BYTES) {
+        return {
+          ...base,
+          messages: boundedMessages([
+            ...base.messages,
+            {
+              id: incomingMessageId(payload, relayMessageId),
+              kind: 'image',
+              mime: imageMime,
+              image: imageData,
+              outgoing: false,
+              status: 'received',
+              time: Date.now(),
+            },
+          ]),
+        };
+      }
+      return this._withSystem(base, 'Rejected an unsupported picture.');
+    }
+
+    if (payload.voice && typeof payload.voice === 'object') {
+      const voice = payload.voice;
+      const audioMime = typeof voice.mime === 'string' ? voice.mime.trim() : '';
+      const audioData = typeof voice.data === 'string' ? voice.data : '';
+      const seconds = Number(voice.duration);
+      let bytes = null;
+      try {
+        bytes = fromBase64(audioData);
+      } catch {
+        bytes = null;
+      }
+      if (
+        VOICE_MIME_PATTERN.test(audioMime) &&
+        bytes &&
+        bytes.length > 0 &&
+        bytes.length <= MAX_VOICE_BYTES &&
+        Number.isFinite(seconds) &&
+        seconds > 0 &&
+        seconds <= MAX_VOICE_SECONDS + 2
+      ) {
+        return {
+          ...base,
+          messages: boundedMessages([
+            ...base.messages,
+            {
+              id: incomingMessageId(payload, relayMessageId),
+              kind: 'voice',
+              mime: audioMime,
+              duration: Math.round(seconds * 10) / 10,
+              audio: audioData,
+              outgoing: false,
+              status: 'received',
+              time: Date.now(),
+            },
+          ]),
+        };
+      }
+      return this._withSystem(base, 'Rejected an unsupported voice message.');
+    }
+
+    if (payload.reaction && typeof payload.reaction === 'object') {
+      const target = typeof payload.reaction.target === 'string' ? payload.reaction.target : '';
+      const emoji = typeof payload.reaction.emoji === 'string' ? payload.reaction.emoji : '';
+      if (
+        !target ||
+        target.length > MAX_REACTION_TARGET_LENGTH ||
+        (emoji !== '' && !REACTION_EMOJIS.includes(emoji))
+      ) {
+        return base;
+      }
+      return { ...base, messages: applyReaction(base.messages, target, emoji) };
+    }
+
     if (typeof payload.text === 'string' && payload.text.trim()) {
       return {
         ...base,
-        messages: boundedMessages([
-          ...base.messages,
-          {
-            id: relayMessageId,
-            text: payload.text,
+                  messages: boundedMessages([
+            ...base.messages,
+            {
+              id: incomingMessageId(payload, relayMessageId),
+              text: payload.text,
             outgoing: false,
             status: 'received',
             time: Date.now(),

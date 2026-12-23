@@ -42,7 +42,7 @@ export async function purge(db: Db, now: number): Promise<void> {
 
 export async function buildApp(db: Db, opts: { now?: () => number; rateMax?: number; queueCap?: number } = {}) {
   const now = opts.now ?? Date.now;
-  const app = Fastify({ logger: false, bodyLimit: 64 * 1024, trustProxy: '127.0.0.1' }); // no request logs, so no IPs or queue IDs
+  const app = Fastify({ logger: false, bodyLimit: 384 * 1024, trustProxy: '127.0.0.1' }); // no request logs, so no IPs or queue IDs
   // Limit API routes only; static PWA files served by main.ts are not rate limited.
   // 300/min leaves room for the PWA's 2-second polling (two requests per poll) on a shared IP.
   const rateLimitConfig = { rateLimit: { max: opts.rateMax ?? 300, timeWindow: 60_000 } };

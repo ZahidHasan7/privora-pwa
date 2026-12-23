@@ -1,41 +1,82 @@
 package com.privora.app.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.privora.app.data.crypto.CryptoPrimitives
 import com.privora.app.domain.model.StoredChatMessage
+import com.privora.app.domain.model.REACTION_EMOJIS
 import com.privora.app.ui.PrivoraUiState
+import com.privora.app.ui.audio.VoicePlayer
+import com.privora.app.ui.audio.VoiceRecorder
 import com.privora.app.ui.components.BrandHeader
-import com.privora.app.ui.components.PrimaryAction
-import com.privora.app.ui.components.ScreenTitle
-import com.privora.app.ui.components.SecondaryAction
+import com.privora.app.ui.components.CompactAction
 import com.privora.app.ui.components.StatusCard
 import com.privora.app.ui.components.SurfaceCard
+import com.privora.app.ui.theme.Border
 import com.privora.app.ui.theme.Canvas
+import com.privora.app.ui.theme.ErrorInk
 import com.privora.app.ui.theme.Ink
 import com.privora.app.ui.theme.MutedInk
+import com.privora.app.ui.theme.OnPrimary
 import com.privora.app.ui.theme.Primary
+import com.privora.app.ui.theme.PrimaryText
 import com.privora.app.ui.theme.Surface
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+
+private const val MAX_VOICE_SECONDS = 30
+private const val MAX_VOICE_BYTES = 64 * 1024
+
+private fun formatDuration(seconds: Double): String {
+    val total = maxOf(0, seconds.roundToInt())
+    return "${total / 60}:${(total % 60).toString().padStart(2, '0')}"
+}
 
 @Composable
 internal fun ConversationScreen(
@@ -44,24 +85,149 @@ internal fun ConversationScreen(
     onVerify: () -> Unit,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
+    onSendVoice: (String, String, Double) -> Unit,
+    onPickPicture: (Uri) -> Unit,
+    onReact: (String, String) -> Unit,
     onEndConversation: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val recorder = remember { VoiceRecorder(context) }
+    val player = remember { VoicePlayer(context) }
+    var isRecording by remember { mutableStateOf(false) }
+    var recordElapsedMs by remember { mutableLongStateOf(0L) }
+    var playingId by remember { mutableStateOf<String?>(null) }
+    var playbackPositionMs by remember { mutableStateOf(0) }
+    var voiceError by remember { mutableStateOf("") }
+    var reactingId by remember { mutableStateOf<String?>(null) }
+
+    val finishRecording: () -> Unit = {
+        val recording = recorder.stop()
+        isRecording = false
+        if (recording == null) {
+            voiceError = "The recording was empty."
+        } else if (recording.sizeBytes > MAX_VOICE_BYTES) {
+            voiceError = "Voice message is too long. Keep it under $MAX_VOICE_SECONDS seconds."
+        } else {
+            voiceError = ""
+            onSendVoice(recording.audioBase64, recording.mime, recording.durationSeconds)
+        }
+    }
+    val currentFinishRecording by rememberUpdatedState(finishRecording)
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            if (recorder.start()) {
+                isRecording = true
+                recordElapsedMs = 0L
+            } else {
+                voiceError = "Voice recording could not start on this device."
+            }
+        } else {
+            voiceError = "Microphone access was blocked. Allow microphone access and try again."
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            voiceError = ""
+            onPickPicture(uri)
+        }
+    }
+
+    val startRecording: () -> Unit = {
+        voiceError = ""
+        if (state.isConnected && !state.isLoading && !isRecording) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                if (recorder.start()) {
+                    isRecording = true
+                    recordElapsedMs = 0L
+                } else {
+                    voiceError = "Voice recording could not start on this device."
+                }
+            } else {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    val cancelRecording: () -> Unit = {
+        recorder.cancel()
+        isRecording = false
+        recordElapsedMs = 0L
+    }
+
+    val togglePlayback: (StoredChatMessage) -> Unit = { message ->
+        voiceError = ""
+        if (playingId == message.id) {
+            player.stop()
+            playingId = null
+        } else {
+            val data = message.audioBase64
+            val started = if (data != null) {
+                player.play(data, message.audioMime.orEmpty()) { playingId = null }
+            } else {
+                false
+            }
+            if (started) {
+                playingId = message.id
+                playbackPositionMs = 0
+            } else {
+                playingId = null
+                voiceError = "This voice message cannot be played."
+            }
+        }
+    }
+
+    // Stop the recorder automatically at the length limit.
+    LaunchedEffect(isRecording) {
+        while (isRecording) {
+            recordElapsedMs = recorder.elapsedMs
+            if (recordElapsedMs >= MAX_VOICE_SECONDS * 1000L) {
+                currentFinishRecording()
+                break
+            }
+            delay(100)
+        }
+    }
+
+    // Track playback time for the progress label.
+    LaunchedEffect(playingId) {
+        while (playingId != null) {
+            playbackPositionMs = player.positionMs
+            delay(200)
+        }
+        playbackPositionMs = 0
+    }
+
+    // Cancel recording if the session drops while recording.
+    LaunchedEffect(state.isConnected) {
+        if (!state.isConnected && isRecording) cancelRecording()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            recorder.cancel()
+            player.stop()
+        }
+    }
+
     Column(
-        modifier = Modifier.fillMaxSize().background(Canvas).padding(horizontal = 18.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize().background(Canvas).padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         BrandHeader(eyebrow = "PRIVATE CHAT", onBack = onBack)
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Conversation", color = Ink, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                Text("Conversation", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text(
                     if (state.isConnected) "End-to-end encrypted session" else "Secure pairing in progress",
                     color = MutedInk, fontSize = 12.sp,
                 )
             }
-            Text(if (state.isConnected) "CONNECTED" else "CONNECTING", color = Primary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(if (state.isConnected) "CONNECTED" else "CONNECTING", color = PrimaryText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
         if (state.statusMessage.isNotBlank()) StatusCard(state.statusMessage, state.statusIsError)
+        if (voiceError.isNotBlank()) StatusCard(voiceError, true)
 
         if (!state.isConnected && state.messages.isEmpty()) {
             SurfaceCard {
@@ -75,51 +241,248 @@ internal fun ConversationScreen(
 
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(9.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(state.messages, key = StoredChatMessage::id) { message ->
-                ChatMessageBubble(message)
+                ChatMessageBubble(
+                    message = message,
+                    isPlaying = playingId == message.id,
+                    playbackPositionMs = if (playingId == message.id) playbackPositionMs else 0,
+                    showReactionPicker = reactingId == message.id,
+                    onTogglePlay = { togglePlayback(message) },
+                    onToggleReactionPicker = {
+                        reactingId = if (reactingId == message.id) null else message.id
+                    },
+                    onReact = { emoji ->
+                        reactingId = null
+                        onReact(message.id, emoji)
+                    },
+                )
             }
         }
 
-        OutlinedTextField(
-            value = state.draftMessage,
-            onValueChange = onDraftChange,
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            enabled = state.isConnected && !state.isLoading,
-            shape = RoundedCornerShape(16.dp),
-            placeholder = { Text(if (state.isConnected) "Write an encrypted message" else "Available after secure pairing") },
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Primary),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { if (state.isConnected) onSend() }),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = state.draftMessage,
+                onValueChange = onDraftChange,
+                modifier = Modifier.weight(1f),
+                enabled = state.isConnected && !state.isLoading && !isRecording,
+                maxLines = 4,
+                shape = RoundedCornerShape(16.dp),
+                placeholder = { Text(if (state.isConnected) "Write a message" else "Pairing…") },
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { if (state.isConnected && !isRecording) onSend() }),
+            )
+            Button(
+                onClick = onSend,
+                enabled = state.isConnected && !state.isLoading && !isRecording && state.draftMessage.isNotBlank(),
+                modifier = Modifier.height(56.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Primary,
+                    contentColor = OnPrimary,
+                    disabledContainerColor = com.privora.app.ui.theme.Accent,
+                    disabledContentColor = MutedInk,
+                ),
+                contentPadding = PaddingValues(horizontal = 18.dp),
+            ) {
+                Text(if (state.isLoading) "…" else "Send", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            }
+        }
+
+        if (isRecording) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Recording… ${formatDuration(recordElapsedMs / 1000.0)} / ${formatDuration(MAX_VOICE_SECONDS.toDouble())}",
+                    color = ErrorInk,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                CompactAction(text = "Stop", onClick = finishRecording)
+                CompactAction(text = "Cancel", onClick = cancelRecording)
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CompactAction(
+                    text = "Voice",
+                    onClick = startRecording,
+                    modifier = Modifier.weight(1f),
+                    enabled = state.isConnected && !state.isLoading,
+                )
+                CompactAction(
+                    text = "Picture",
+                    onClick = { imagePicker.launch("image/*") },
+                    modifier = Modifier.weight(1f),
+                    enabled = state.isConnected && !state.isLoading,
+                )
+                CompactAction(
+                    text = "Verify",
+                    onClick = onVerify,
+                    modifier = Modifier.weight(1f),
+                    enabled = !state.isLoading,
+                )
+            }
+        }
+        CompactAction(
+            text = "End conversation",
+            onClick = onEndConversation,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !state.isLoading,
         )
-        PrimaryAction(
-            text = if (state.isLoading) "Sending…" else "Send encrypted message",
-            onClick = onSend,
-            enabled = state.isConnected && !state.isLoading && state.draftMessage.isNotBlank(),
-        )
-        SecondaryAction(text = "Verify safety number", onClick = onVerify)
-        SecondaryAction(text = "End conversation", onClick = onEndConversation)
     }
 }
 
 @Composable
-private fun ChatMessageBubble(message: StoredChatMessage) {
-    val arrangement = if (message.isOutgoing) Arrangement.End else Arrangement.Start
+private fun ChatMessageBubble(
+    message: StoredChatMessage,
+    isPlaying: Boolean,
+    playbackPositionMs: Int,
+    showReactionPicker: Boolean,
+    onTogglePlay: () -> Unit,
+    onToggleReactionPicker: () -> Unit,
+    onReact: (String) -> Unit,
+) {
+    val outgoing = message.isOutgoing
+    val arrangement = if (outgoing) Arrangement.End else Arrangement.Start
+    val textColor = if (outgoing) OnPrimary else Ink
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = arrangement) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth(0.86f)
-                .background(if (message.isOutgoing) Primary else Surface, RoundedCornerShape(16.dp))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth(0.88f),
+            horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
         ) {
-            Text(message.text, color = if (message.isOutgoing) Surface else Ink, fontSize = 14.sp, lineHeight = 20.sp)
-            Text(
-                message.deliveryStatus.uppercase(),
-                color = if (message.isOutgoing) Surface.copy(alpha = 0.72f) else MutedInk,
-                fontSize = 9.sp,
-                modifier = Modifier.align(Alignment.End).padding(top = 5.dp),
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (outgoing) Primary else Surface, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                if (message.kind == "image") {
+                    val imageData = message.imageBase64
+                    val bitmap = remember(message.id) {
+                        imageData?.let { data ->
+                            runCatching {
+                                val bytes = CryptoPrimitives.base64Decode(data)
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                            }.getOrNull()
+                        }
+                    }
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = "Encrypted picture",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp)),
+                        )
+                    } else {
+                        Text("Picture could not be shown.", color = textColor, fontSize = 13.sp)
+                    }
+                } else if (message.kind == "voice") {
+                    val duration = message.audioDurationSec ?: 0.0
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onTogglePlay,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, textColor.copy(alpha = 0.75f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = textColor),
+                        ) {
+                            Text(if (isPlaying) "Stop" else "Play", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(
+                            if (isPlaying) {
+                                "${formatDuration(playbackPositionMs / 1000.0)} / ${formatDuration(duration)}"
+                            } else {
+                                formatDuration(duration)
+                            },
+                            color = textColor,
+                            fontSize = 12.sp,
+                        )
+                        Text(
+                            "VOICE",
+                            color = textColor.copy(alpha = 0.75f),
+                            fontSize = 9.sp,
+                            letterSpacing = 1.sp,
+                        )
+                    }
+                } else {
+                    Text(message.text, color = textColor, fontSize = 14.sp, lineHeight = 20.sp)
+                }
+                Text(
+                    message.deliveryStatus.uppercase(),
+                    color = if (outgoing) OnPrimary.copy(alpha = 0.72f) else MutedInk,
+                    fontSize = 9.sp,
+                    modifier = Modifier.align(Alignment.End).padding(top = 5.dp),
+                )
+            }
+
+            Row(
+                modifier = Modifier.padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                message.reaction?.let { emoji ->
+                    OutlinedButton(
+                        onClick = { onReact("") },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, Border),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink),
+                        modifier = Modifier.height(32.dp),
+                    ) {
+                        Text(emoji, fontSize = 14.sp)
+                    }
+                }
+                if (!showReactionPicker) {
+                    OutlinedButton(
+                        onClick = onToggleReactionPicker,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, Border),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MutedInk),
+                        modifier = Modifier.height(32.dp),
+                    ) {
+                        Text("＋ React", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            if (showReactionPicker) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    REACTION_EMOJIS.forEach { emoji ->
+                        OutlinedButton(
+                            onClick = { onReact(emoji) },
+                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, if (message.reaction == emoji) Primary else Border),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink),
+                            modifier = Modifier.weight(1f).height(38.dp),
+                        ) {
+                            Text(emoji, fontSize = 16.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 }

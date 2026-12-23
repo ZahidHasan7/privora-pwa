@@ -70,7 +70,7 @@ test('deduplicates, caps the queue and limits size', async () => {
   // Retry of an already accepted packet must succeed despite the full queue.
   assert.equal((await s.send('same')).statusCode, 202);
   assert.equal((await s.read()).length, 2);
-  assert.equal((await s.send('x'.repeat(70_000))).statusCode, 413);
+  assert.equal((await s.send('x'.repeat(400_000))).statusCode, 413);
 });
 test('expired messages are hidden and purged; queue deletion cascades', async () => {
   let clock = Date.now();

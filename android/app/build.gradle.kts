@@ -7,6 +7,17 @@ plugins {
 android {
     namespace = "com.privora.app"
     compileSdk = 35
+    // Strip debug symbols from native libs (notably LibSignal) when an NDK is available.
+    val ndkCandidate = listOf(
+        System.getenv("ANDROID_NDK_HOME"),
+        System.getenv("ANDROID_NDK_ROOT"),
+        (System.getenv("ANDROID_SDK_ROOT") ?: "") + "/ndk/27.1.12297006",
+        (System.getenv("ANDROID_HOME") ?: "") + "/ndk/27.1.12297006",
+    ).firstOrNull { it != null && File(it).isDirectory }
+    if (ndkCandidate != null) {
+        ndkVersion = "27.1.12297006"
+        ndkPath = ndkCandidate
+    }
 
     defaultConfig {
         applicationId = "com.privora.app"
@@ -15,15 +26,27 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Build a small APK for a phone with: gradle -PphoneApk=true :app:assembleRelease
+        if (providers.gradleProperty("phoneApk").orNull == "true") {
+            ndk { abiFilters.add("arm64-v8a") }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
+            ndk {
+                debugSymbolLevel = "NONE"
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            // Make the release build installable on a phone without a release keystore.
+            if (providers.gradleProperty("phoneApk").orNull == "true") {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"
@@ -46,10 +69,25 @@ android {
         buildConfig = true
     }
 
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+
     packaging {
         resources {
             excludes += setOf("libsignal_jni*.dylib", "signal_jni*.dll", "META-INF/DEPENDENCIES")
         }
+        jniLibs {
+            // LibSignal's test library is not used by the app and is about 590 MB.
+            excludes += "**/libsignal_jni_testing.so"
+        }
+    }
+
+    bundle {
+        language { enableSplit = true }
+        density { enableSplit = true }
+        abi { enableSplit = true }
     }
 }
 
@@ -67,7 +105,6 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.code.gson:gson:2.11.0")

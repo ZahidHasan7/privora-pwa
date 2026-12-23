@@ -1,10 +1,11 @@
 <resources>
     <style name="Theme.Privora" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#B8E0D2</item>
+        <item name="android:colorAccent">#1F5147</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">#F6F7F4</item>
-        <item name="android:navigationBarColor">#F6F7F4</item>
+        <item name="android:statusBarColor">#F5F7F4</item>
+        <item name="android:navigationBarColor">#F5F7F4</item>
         <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowBackground">#F5F7F4</item>
     </style>
 </resources>

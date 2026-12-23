@@ -5,10 +5,23 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>PRIVORA</title>
     <meta name="description" content="End-to-end encrypted one-to-one chat." />
-    <meta name="theme-color" content="#1F5147" />
+    <meta name="theme-color" content="#1F5147" id="theme-color" />
+    <script>
+      (function () {
+        var stored = null;
+        try {
+          stored = localStorage.getItem('privora-theme');
+        } catch (e) {}
+        var dark = stored ? stored === 'dark' : Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+        var meta = document.getElementById('theme-color');
+        if (meta) meta.setAttribute('content', dark ? '#0E1614' : '#1F5147');
+      })();
+    </script>
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
     <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="PRIVORA" />

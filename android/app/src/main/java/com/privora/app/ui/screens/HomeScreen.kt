@@ -30,6 +30,7 @@ import com.privora.app.ui.theme.Canvas
 import com.privora.app.ui.theme.Ink
 import com.privora.app.ui.theme.MutedInk
 import com.privora.app.ui.theme.Primary
+import com.privora.app.ui.theme.PrimaryText
 
 @Composable
 internal fun HomeScreen(
@@ -73,7 +74,7 @@ internal fun HomeScreen(
                 )
                 SecondaryAction(text = "Validate relay address", onClick = onValidateRelay)
                 if (state.relayIsValid) {
-                    Text("Relay URL format looks valid.", color = Primary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Relay URL format looks valid.", color = PrimaryText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

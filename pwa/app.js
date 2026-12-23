@@ -1,4 +1,4 @@
-import { ConversationEngine } from './engine.js';
+import { ConversationEngine, MAX_MEDIA_BYTES, MAX_MEDIA_ITEMS, REACTION_EMOJIS } from './engine.js';
 import { normalizeRelayUrl } from './relay.js';
 import { IndexedDbStorage } from './storage.js';
 
@@ -114,10 +114,323 @@ const ui = {
   draft: '',
   loading: false,
   sending: false,
+  recording: false,
+  recordStart: 0,
+  playingId: null,
+  reactPickerFor: null,
   error: '',
   notice: '',
   safetyNumber: '',
 };
+
+const MAX_VOICE_SECONDS = 30;
+const MAX_VOICE_BYTES = 64 * 1024;
+const MAX_IMAGE_BYTES = 128 * 1024;
+const MAX_IMAGE_DIMENSION = 1280;
+const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+let recorder = null;
+let recordStream = null;
+let recordChunks = [];
+let recordTimer = null;
+let recordCancelled = false;
+let audioPlayer = null;
+let audioUrl = null;
+let audioProgressTimer = null;
+
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const minutes = Math.floor(total / 60);
+  return `${minutes}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let index = 0; index < bytes.length; index += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToBlob(data, mime) {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return new Blob([bytes], { type: mime || 'audio/webm' });
+}
+
+async function decodeImage(file) {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      return await createImageBitmap(file);
+    } catch {
+      // Fall back to an image element.
+    }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    return image;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// Keeps small supported images as they are. Other pictures are resized and
+// re-encoded as JPEG until they fit the message limit.
+async function prepareImage(file) {
+  if (!file || !String(file.type).startsWith('image/')) throw new Error('Choose a picture file.');
+  const original = new Uint8Array(await file.arrayBuffer());
+  if (!original.length) throw new Error('The picture is empty.');
+  if (IMAGE_MIMES.includes(file.type) && original.length <= MAX_IMAGE_BYTES) {
+    return { data: bytesToBase64(original), mime: file.type };
+  }
+  let source;
+  try {
+    source = await decodeImage(file);
+  } catch {
+    throw new Error('This picture format is not supported.');
+  }
+  const sourceWidth = source.width || source.naturalWidth;
+  const sourceHeight = source.height || source.naturalHeight;
+  if (!sourceWidth || !sourceHeight) throw new Error('This picture format is not supported.');
+  const scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(sourceWidth, sourceHeight));
+  let width = Math.max(1, Math.round(sourceWidth * scale));
+  let height = Math.max(1, Math.round(sourceHeight * scale));
+  const canvas = document.createElement('canvas');
+  const qualities = [0.82, 0.7, 0.58, 0.46, 0.34];
+  try {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, width, height);
+      context.drawImage(source, 0, 0, width, height);
+      for (const quality of qualities) {
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+        if (blob && blob.size <= MAX_IMAGE_BYTES) {
+          return { data: bytesToBase64(new Uint8Array(await blob.arrayBuffer())), mime: 'image/jpeg' };
+        }
+      }
+      width = Math.max(1, Math.round(width * 0.75));
+      height = Math.max(1, Math.round(height * 0.75));
+    }
+  } finally {
+    source.close?.();
+  }
+  throw new Error('This picture is too large. Choose a smaller one.');
+}
+
+async function handleImageSelected(event) {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  if (!file || ui.sending || ui.recording) return;
+  ui.error = '';
+  ui.notice = 'Preparing picture…';
+  ui.sending = true;
+  render();
+  try {
+    const prepared = await prepareImage(file);
+    ui.notice = '';
+    await mutate(() => engine.sendImage(prepared));
+  } catch (error) {
+    ui.error = error?.message || 'The picture was not sent.';
+    ui.notice = '';
+  } finally {
+    ui.sending = false;
+    render();
+  }
+}
+
+function pickRecorderMime() {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const options = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  for (const option of options) {
+    if (MediaRecorder.isTypeSupported?.(option)) return option;
+  }
+  return '';
+}
+
+async function startRecording() {
+  if (ui.recording || ui.sending) return;
+  ui.error = '';
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    ui.error = 'Voice messages are not supported in this browser.';
+    render();
+    return;
+  }
+  try {
+    recordStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    ui.error = 'Microphone access was blocked. Allow microphone access and try again.';
+    render();
+    return;
+  }
+  const mime = pickRecorderMime();
+  try {
+    recorder = mime
+      ? new MediaRecorder(recordStream, { mimeType: mime, audioBitsPerSecond: 16000 })
+      : new MediaRecorder(recordStream);
+  } catch {
+    recordStream.getTracks().forEach((track) => track.stop());
+    recordStream = null;
+    ui.error = 'Voice recording could not start on this device.';
+    render();
+    return;
+  }
+  recordChunks = [];
+  recordCancelled = false;
+  ui.recording = true;
+  ui.recordStart = Date.now();
+  recorder.addEventListener('dataavailable', (event) => {
+    if (event.data?.size) recordChunks.push(event.data);
+  });
+  recorder.addEventListener('stop', () => {
+    finalizeRecording();
+  });
+  recorder.start(250);
+  recordTimer = setInterval(() => {
+    const elapsed = (Date.now() - ui.recordStart) / 1000;
+    const label = document.getElementById('record-timer');
+    if (label) {
+      label.textContent = `Recording… ${formatDuration(Math.floor(elapsed))} / ${formatDuration(MAX_VOICE_SECONDS)}`;
+    }
+    if (elapsed >= MAX_VOICE_SECONDS) stopRecording(false);
+  }, 250);
+  render();
+}
+
+function stopRecording(cancel = false) {
+  if (!recorder) {
+    ui.recording = false;
+    return;
+  }
+  if (recorder.state === 'inactive') return;
+  recordCancelled = cancel;
+  try {
+    recorder.stop();
+  } catch {
+    finalizeRecording();
+  }
+}
+
+async function finalizeRecording() {
+  if (recordTimer) clearInterval(recordTimer);
+  recordTimer = null;
+  const chunks = recordChunks;
+  recordChunks = [];
+  const mime = recorder?.mimeType || chunks[0]?.type || 'audio/webm';
+  recorder = null;
+  if (recordStream) {
+    recordStream.getTracks().forEach((track) => track.stop());
+    recordStream = null;
+  }
+  const seconds = Math.min(MAX_VOICE_SECONDS, Math.max(0.1, (Date.now() - ui.recordStart) / 1000));
+  ui.recording = false;
+  if (recordCancelled) {
+    ui.notice = 'Recording cancelled.';
+    render();
+    return;
+  }
+  const blob = new Blob(chunks, { type: mime });
+  if (!blob.size) {
+    ui.error = 'The recording was empty.';
+    render();
+    return;
+  }
+  if (blob.size > MAX_VOICE_BYTES) {
+    ui.error = 'Voice message is too long. Keep it under 30 seconds.';
+    render();
+    return;
+  }
+  ui.sending = true;
+  ui.error = '';
+  render();
+  try {
+    const data = bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
+    await mutate(() =>
+      engine.sendVoice({ data, mime: blob.type || mime, duration: Math.round(seconds * 10) / 10 }),
+    );
+  } catch (error) {
+    ui.error = error?.message || 'The voice message was not sent.';
+  } finally {
+    ui.sending = false;
+    render();
+  }
+}
+
+function stopPlayback() {
+  if (audioProgressTimer) clearInterval(audioProgressTimer);
+  audioProgressTimer = null;
+  if (audioPlayer) {
+    audioPlayer.pause();
+    audioPlayer.src = '';
+  }
+  audioPlayer = null;
+  if (audioUrl) {
+    URL.revokeObjectURL(audioUrl);
+    audioUrl = null;
+  }
+  ui.playingId = null;
+}
+
+function togglePlayback(message) {
+  if (ui.playingId === message.id) {
+    stopPlayback();
+    syncVoiceUI();
+    return;
+  }
+  stopPlayback();
+  ui.error = '';
+  try {
+    const blob = base64ToBlob(message.audio, message.mime);
+    audioUrl = URL.createObjectURL(blob);
+    audioPlayer = new Audio(audioUrl);
+    ui.playingId = message.id;
+    audioPlayer.addEventListener('ended', () => {
+      stopPlayback();
+      syncVoiceUI();
+    });
+    audioPlayer.addEventListener('error', () => {
+      stopPlayback();
+      ui.error = 'This voice message cannot be played.';
+      render();
+    });
+    audioProgressTimer = setInterval(updateVoiceTimes, 250);
+    audioPlayer.play().catch(() => {
+      stopPlayback();
+      ui.error = 'Tap play again to hear the voice message.';
+      render();
+    });
+  } catch {
+    stopPlayback();
+    ui.error = 'This voice message cannot be played.';
+    render();
+    return;
+  }
+  syncVoiceUI();
+}
+
+function updateVoiceTimes() {
+  document.querySelectorAll('.voice-time[data-voice-id]').forEach((element) => {
+    const total = Number(element.dataset.duration || 0);
+    if (ui.playingId === element.dataset.voiceId && audioPlayer) {
+      element.textContent = `${formatDuration(audioPlayer.currentTime)} / ${formatDuration(total)}`;
+    } else {
+      element.textContent = formatDuration(total);
+    }
+  });
+}
+
+function syncVoiceUI() {
+  document.querySelectorAll('.voice-button[data-voice-id]').forEach((button) => {
+    button.textContent = ui.playingId === button.dataset.voiceId ? 'Stop' : 'Play';
+  });
+  updateVoiceTimes();
+}
 
 function h(tag, props = {}, ...children) {
   const el = document.createElement(tag);
@@ -157,6 +470,8 @@ function isStandalone() {
 
 function onState(state) {
   if (!state) {
+    if (ui.recording) stopRecording(true);
+    stopPlayback();
     ui.screen = 'home';
     ui.safetyNumber = '';
     ui.draft = '';
@@ -268,6 +583,17 @@ async function handleSend() {
   }
 }
 
+async function handleReaction(messageId, emoji) {
+  ui.reactPickerFor = null;
+  ui.error = '';
+  try {
+    await mutate(() => engine.sendReaction(messageId, emoji));
+  } catch (error) {
+    ui.error = error?.message || 'The reaction was not sent.';
+  }
+  render();
+}
+
 async function handleVerify() {
   ui.screen = 'verify';
   ui.safetyNumber = '';
@@ -302,6 +628,21 @@ async function handleEnd() {
     ui.loading = false;
     render();
   }
+}
+
+async function handleClearMedia() {
+  if (!window.confirm('Remove all pictures and voice messages from this device? Text messages stay.')) return;
+  ui.error = '';
+  ui.notice = 'Removing saved media…';
+  render();
+  try {
+    await mutate(() => engine.clearMedia());
+    ui.notice = 'Pictures and voice messages removed from this device.';
+  } catch (error) {
+    ui.notice = '';
+    ui.error = error?.message || 'Could not remove saved media.';
+  }
+  render();
 }
 
 async function handleDiscard() {
@@ -366,7 +707,57 @@ async function promptInstall() {
   render();
 }
 
+const THEME_KEY = 'privora-theme';
+
+function storedTheme() {
+  try {
+    const value = localStorage.getItem(THEME_KEY);
+    return value === 'dark' || value === 'light' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function systemPrefersDark() {
+  return Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+}
+
+function currentTheme() {
+  return storedTheme() || (systemPrefersDark() ? 'dark' : 'light');
+}
+
+function applyTheme() {
+  const dark = currentTheme() === 'dark';
+  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  const meta = document.getElementById('theme-color');
+  if (meta) meta.setAttribute('content', dark ? '#0E1614' : '#1F5147');
+}
+
+function toggleTheme() {
+  const next = currentTheme() === 'dark' ? 'light' : 'dark';
+  try {
+    localStorage.setItem(THEME_KEY, next);
+  } catch {
+    // ignore
+  }
+  applyTheme();
+  render();
+}
+
+applyTheme();
+try {
+  window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if (!storedTheme()) {
+      applyTheme();
+      render();
+    }
+  });
+} catch {
+  // Older browsers use the saved theme only.
+}
+
 function brandHeader(eyebrow, onBack = null, showInstall = false) {
+  const dark = currentTheme() === 'dark';
   return h(
     'header',
     { class: 'brand-header' },
@@ -381,9 +772,20 @@ function brandHeader(eyebrow, onBack = null, showInstall = false) {
         h('div', { class: 'brand-name', text: 'PRIVORA' }),
         h('div', { class: 'brand-eyebrow', text: eyebrow }),
       ),
-      showInstall && deferredInstallPrompt
-        ? h('button', { class: 'install-button', type: 'button', onclick: promptInstall, text: 'Install app' })
-        : null,
+      h(
+        'div',
+        { class: 'brand-actions' },
+        h('button', {
+          class: 'theme-button',
+          type: 'button',
+          onclick: toggleTheme,
+          'aria-label': dark ? 'Switch to light theme' : 'Switch to dark theme',
+          text: dark ? 'Light' : 'Dark',
+        }),
+        showInstall && deferredInstallPrompt
+          ? h('button', { class: 'install-button', type: 'button', onclick: promptInstall, text: 'Install app' })
+          : null,
+      ),
     ),
   );
 }
@@ -414,8 +816,18 @@ function primaryButton(text, onclick, { disabled = false, id = null, type = 'but
   return h('button', { class: 'primary-button', type, id, onclick, disabled, text });
 }
 
-function secondaryButton(text, onclick, { disabled = false } = {}) {
-  return h('button', { class: 'secondary-button', type: 'button', onclick, disabled, text });
+function secondaryButton(text, onclick, { disabled = false, className = '' } = {}) {
+  return h('button', {
+    class: ['secondary-button', className].filter(Boolean).join(' '),
+    type: 'button',
+    onclick,
+    disabled,
+    text,
+  });
+}
+
+function compactButton(text, onclick, { disabled = false } = {}) {
+  return secondaryButton(text, onclick, { disabled, className: 'chat-action' });
 }
 
 function statusLine(state) {
@@ -633,14 +1045,92 @@ function messageBubble(message) {
     return h('div', { class: 'system-row' }, h('span', { text: message.text }));
   }
   const outgoing = Boolean(message.outgoing);
+  const removed = Boolean(message.mediaRemoved);
+  const body =
+    message.kind === 'image'
+      ? removed
+        ? h('div', { class: 'message-text', text: 'Picture removed to save space.' })
+        : h('img', {
+            class: 'message-image',
+            src: `data:${message.mime};base64,${message.image}`,
+            alt: 'Encrypted picture',
+            loading: 'lazy',
+          })
+      : message.kind === 'voice'
+      ? removed
+        ? h('div', { class: 'message-text', text: 'Voice message removed to save space.' })
+        : h(
+            'div',
+            { class: 'voice-message' },
+            h('button', {
+              class: 'voice-button',
+              type: 'button',
+              'data-voice-id': message.id,
+              'aria-label': 'Play voice message',
+              onclick: () => togglePlayback(message),
+              text: 'Play',
+            }),
+            h('span', {
+              class: 'voice-time',
+              'data-voice-id': message.id,
+              'data-duration': String(message.duration || 0),
+              text: formatDuration(message.duration || 0),
+            }),
+            h('span', { class: 'voice-label', text: 'Voice' }),
+          )
+      : h('div', { class: 'message-text', text: message.text });
+  const pickerOpen = ui.reactPickerFor === message.id;
+  const reactionRow = h(
+    'div',
+    { class: 'reaction-row' },
+    message.reaction
+      ? h('button', {
+          class: 'reaction-chip',
+          type: 'button',
+          title: 'Remove reaction',
+          'aria-label': `Remove reaction ${message.reaction}`,
+          onclick: () => handleReaction(message.id, ''),
+          text: message.reaction,
+        })
+      : null,
+    pickerOpen
+      ? h(
+          'div',
+          { class: 'reaction-picker' },
+          REACTION_EMOJIS.map((emoji) =>
+            h('button', {
+              class: `reaction-choice ${message.reaction === emoji ? 'selected' : ''}`.trim(),
+              type: 'button',
+              'aria-label': `React with ${emoji}`,
+              onclick: () => handleReaction(message.id, emoji),
+              text: emoji,
+            }),
+          ),
+        )
+      : h('button', {
+          class: 'reaction-add',
+          type: 'button',
+          'aria-label': 'Add reaction',
+          onclick: () => {
+            ui.reactPickerFor = ui.reactPickerFor === message.id ? null : message.id;
+            render();
+          },
+          text: '＋ React',
+        }),
+  );
   return h(
     'div',
     { class: `message-row ${outgoing ? 'message-outgoing' : 'message-incoming'}` },
     h(
       'div',
-      { class: `message-bubble ${outgoing ? 'bubble-outgoing' : 'bubble-incoming'}` },
-      h('div', { class: 'message-text', text: message.text }),
-      h('div', { class: 'message-meta', text: message.status.toUpperCase() }),
+      { class: `message-stack ${outgoing ? 'message-stack-outgoing' : ''}`.trim() },
+      h(
+        'div',
+        { class: `message-bubble ${outgoing ? 'bubble-outgoing' : 'bubble-incoming'}` },
+        body,
+        h('div', { class: 'message-meta', text: message.status.toUpperCase() }),
+      ),
+      reactionRow,
     ),
   );
 }
@@ -649,6 +1139,7 @@ function conversationScreen() {
   const state = engine.state;
   if (!state) return homeScreen();
   const connected = Boolean(state.isConnected);
+  const hasMedia = state.messages.some((message) => message.image || message.audio);
   const statusMessage = state.closeRequested
     ? 'Closing conversation. Waiting for relay cleanup to finish.'
     : state.closeReceived
@@ -699,33 +1190,94 @@ function conversationScreen() {
         )
       : null,
     messagesEl,
-    h('textarea', {
-      id: 'draft-input',
-      class: 'text-field draft-field',
-      rows: '2',
-      placeholder: connected ? 'Write an encrypted message' : 'Available after secure pairing',
-      value: ui.draft,
-      disabled: !connected || ui.sending,
-      'aria-label': 'Encrypted message',
-      oninput: (event) => {
-        ui.draft = event.target.value;
-        const button = document.getElementById('send-button');
-        if (button) button.disabled = !connected || ui.sending || !ui.draft.trim();
-      },
-    }),
-    primaryButton(
-      ui.sending ? 'Sending…' : 'Send encrypted message',
-      handleSend,
-      { id: 'send-button', disabled: !connected || ui.sending || !ui.draft.trim() },
+    h(
+      'div',
+      { class: 'composer-row' },
+      h('textarea', {
+        id: 'draft-input',
+        class: 'text-field draft-field',
+        rows: '2',
+        placeholder: connected ? 'Write an encrypted message' : 'Available after secure pairing',
+        value: ui.draft,
+        disabled: !connected || ui.sending || ui.recording,
+        'aria-label': 'Encrypted message',
+        oninput: (event) => {
+          ui.draft = event.target.value;
+          const button = document.getElementById('send-button');
+          if (button) button.disabled = !connected || ui.sending || !ui.draft.trim();
+        },
+      }),
+      primaryButton(ui.sending ? '…' : 'Send', handleSend, {
+        id: 'send-button',
+        disabled: !connected || ui.sending || ui.recording || !ui.draft.trim(),
+      }),
     ),
-    secondaryButton('Verify safety number', handleVerify, { disabled: ui.loading }),
-    secondaryButton('End conversation', handleEnd, { disabled: ui.loading }),
-    h('button', {
-      class: 'link-button',
-      type: 'button',
-      text: 'Discard conversation on this device only',
-      onclick: handleDiscard,
-    }),
+    h(
+      'div',
+      { class: 'chat-actions' },
+      compactButton('Voice', startRecording, {
+        disabled: !connected || ui.sending || ui.loading || ui.recording,
+      }),
+      compactButton('Picture', () => document.getElementById('image-input')?.click(), {
+        disabled: !connected || ui.sending || ui.loading || ui.recording,
+      }),
+      compactButton('Verify', handleVerify, { disabled: ui.loading }),
+    ),
+    ui.recording
+      ? h(
+          'div',
+          { class: 'recording-row' },
+          h('span', {
+            id: 'record-timer',
+            class: 'recording-timer',
+            text: `Recording… 0:00 / ${formatDuration(MAX_VOICE_SECONDS)}`,
+          }),
+          h('button', {
+            class: 'primary-button',
+            type: 'button',
+            onclick: () => stopRecording(false),
+            text: 'Stop and send',
+          }),
+          h('button', {
+            class: 'secondary-button',
+            type: 'button',
+            onclick: () => stopRecording(true),
+            text: 'Cancel recording',
+          }),
+        )
+      : null,
+    h(
+      'div',
+      { class: 'chat-footer' },
+      h('button', {
+        class: 'link-button',
+        type: 'button',
+        disabled: ui.loading,
+        text: 'End conversation',
+        onclick: handleEnd,
+      }),
+      hasMedia
+        ? h('button', {
+            class: 'link-button',
+            type: 'button',
+            disabled: ui.loading,
+            text: 'Delete pictures and voice',
+            onclick: handleClearMedia,
+          })
+        : null,
+      h('button', {
+        class: 'link-button',
+        type: 'button',
+        text: 'Discard conversation on this device only',
+        onclick: handleDiscard,
+      }),
+    ),
+    hasMedia
+      ? h('p', {
+          class: 'hint-text',
+          text: `Pictures and voice are saved on this device up to ${MAX_MEDIA_BYTES / (1024 * 1024)} MB or ${MAX_MEDIA_ITEMS} items. Older ones are removed first.`,
+        })
+      : null,
   );
 }
 
@@ -781,6 +1333,7 @@ function render() {
   const selectionEnd = active && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
   const root = document.getElementById('app');
   root.replaceChildren(buildScreen());
+  syncVoiceUI();
   const messages = document.getElementById('messages');
   if (messages) messages.scrollTop = messages.scrollHeight;
   if (activeId) {
@@ -798,7 +1351,21 @@ function render() {
   }
 }
 
+function ensureImageInput() {
+  if (document.getElementById('image-input')) return;
+  const input = document.createElement('input');
+  input.id = 'image-input';
+  input.type = 'file';
+  input.accept = 'image/*';
+  input.className = 'hidden-file-input';
+  input.setAttribute('aria-hidden', 'true');
+  input.tabIndex = -1;
+  input.addEventListener('change', handleImageSelected);
+  document.body.append(input);
+}
+
 async function boot() {
+  ensureImageInput();
   engine = new ConversationEngine({ storage, onState });
   try {
     const saved = await engine.init();

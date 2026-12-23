@@ -23,7 +23,7 @@ if (existsSync(path.join(pwaRoot, 'index.html'))) {
     setHeaders(res, filePath) {
       if (filePath.endsWith('.webmanifest')) res.setHeader('content-type', 'application/manifest+json');
       if (filePath.endsWith('.wasm')) res.setHeader('content-type', 'application/wasm');
-      res.setHeader('cache-control', /\/(sw\.js|index\.html)$/.test(filePath) ? 'no-cache' : 'public, max-age=3600');
+      res.setHeader('cache-control', /\/(sw\.js|index\.html|[^/]*\.webmanifest)$/.test(filePath) ? 'no-cache' : 'public, max-age=3600');
     },
   });
 } else {
@@ -31,5 +31,5 @@ if (existsSync(path.join(pwaRoot, 'index.html'))) {
 }
 
 // Plain HTTP on loopback: a TLS-terminating proxy or tunnel must sit in front for remote use.
-await app.listen({ host: '127.0.0.1', port: Number(process.env.PORT ?? 8080) });
+    await app.listen({ host: process.env.HOST ?? '127.0.0.1', port: Number(process.env.PORT ?? 8080) });
 console.log('relay ready');

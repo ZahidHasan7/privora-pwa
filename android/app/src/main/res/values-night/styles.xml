@@ -1,0 +1,11 @@
+<resources>
+    <style name="Theme.Privora" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#7FD1BC</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#0E1614</item>
+        <item name="android:navigationBarColor">#0E1614</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">#0E1614</item>
+    </style>
+</resources>

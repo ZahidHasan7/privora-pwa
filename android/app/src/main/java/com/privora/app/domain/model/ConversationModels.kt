@@ -2,6 +2,9 @@ package com.privora.app.domain.model
 
 import java.util.UUID
 
+// The same reaction list is used by the PWA engine.
+val REACTION_EMOJIS = listOf("👍", "😮", "😂", "😢", "🙏", "🔥")
+
 enum class SenderBindAction {
     SEND_REPLY,
     SEND_HELLO,
@@ -39,6 +42,14 @@ data class StoredChatMessage(
     val isOutgoing: Boolean,
     val createdAtEpochMs: Long,
     val deliveryStatus: String,
+    // Nullable with defaults so older saved messages without these fields still load.
+    val kind: String? = null,
+    val audioBase64: String? = null,
+    val audioMime: String? = null,
+    val audioDurationSec: Double? = null,
+    val imageBase64: String? = null,
+    val imageMime: String? = null,
+    val reaction: String? = null,
 )
 
 data class PersistedConversation(

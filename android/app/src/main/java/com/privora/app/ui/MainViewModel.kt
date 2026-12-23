@@ -1,6 +1,8 @@
 package com.privora.app.ui
 
 import android.app.Application
+import android.content.res.Configuration
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.privora.app.data.crypto.InviteCodec
@@ -10,6 +12,8 @@ import com.privora.app.domain.crypto.LibSignalProtocolEngine
 import com.privora.app.domain.model.PersistedConversation
 import com.privora.app.domain.model.StoredChatMessage
 import com.privora.app.domain.repository.PrivoraChatRepository
+import com.privora.app.ui.media.ImageCompressor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -19,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import java.net.URI
 
 internal enum class AppScreen {
@@ -44,6 +49,7 @@ internal data class PrivoraUiState(
     val draftMessage: String = "",
     val messages: List<StoredChatMessage> = emptyList(),
     val safetyNumber: String = "",
+    val themePreference: String? = null,
 )
 
 internal class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -60,7 +66,9 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         inviteCodec = InviteCodec(),
     )
 
-    private val mutableState = MutableStateFlow(initialUiState(repository.restore()))
+    private val mutableState = MutableStateFlow(
+        initialUiState(repository.restore()).copy(themePreference = storedThemePreference()),
+    )
     val state: StateFlow<PrivoraUiState> = mutableState.asStateFlow()
     private var pollingJob: Job? = null
 
@@ -90,6 +98,22 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
     fun setDraftMessage(value: String) {
         mutableState.update { current -> current.copy(draftMessage = value) }
     }
+
+    fun toggleTheme() {
+        val systemDark = (getApplication<Application>().resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val isDark = when (mutableState.value.themePreference) {
+            THEME_DARK -> true
+            THEME_LIGHT -> false
+            else -> systemDark
+        }
+        val next = if (isDark) THEME_LIGHT else THEME_DARK
+        runCatching { keyValueStore.putString(THEME_KEY, next) }
+        mutableState.update { it.copy(themePreference = next) }
+    }
+
+    private fun storedThemePreference(): String? =
+        keyValueStore.getString(THEME_KEY)?.takeIf { it == THEME_DARK || it == THEME_LIGHT }
 
     fun navigate(screen: AppScreen) {
         mutableState.update { current -> current.copy(screen = screen, statusIsError = false) }
@@ -184,6 +208,43 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun sendPicture(uri: Uri) {
+        if (!mutableState.value.isConnected) return
+        mutableState.update { it.copy(isLoading = true, statusIsError = false) }
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val image = ImageCompressor.prepare(getApplication(), uri)
+                    repository.sendImage(image.dataBase64, image.mime)
+                }
+            }
+                .onSuccess {
+                    mutableState.update { current -> current.copy(isLoading = false, statusIsError = false) }
+                }
+                .onFailure(::showError)
+        }
+    }
+
+    fun sendVoiceMessage(audioBase64: String, mime: String, durationSeconds: Double) {
+        if (!mutableState.value.isConnected) return
+        mutableState.update { it.copy(isLoading = true, statusIsError = false) }
+        viewModelScope.launch {
+            runCatching { repository.sendVoice(audioBase64, mime, durationSeconds) }
+                .onSuccess {
+                    mutableState.update { current -> current.copy(isLoading = false, statusIsError = false) }
+                }
+                .onFailure(::showError)
+        }
+    }
+
+    fun reactToMessage(messageId: String, emoji: String) {
+        if (!mutableState.value.isConnected) return
+        viewModelScope.launch {
+            runCatching { repository.sendReaction(messageId, emoji) }
+                .onFailure(::showError)
+        }
+    }
+
     fun showVerification() {
         mutableState.update { current ->
             current.copy(screen = AppScreen.VERIFY, isLoading = true, safetyNumber = "", statusIsError = false)
@@ -211,7 +272,11 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
                 .onSuccess {
                     pollingJob?.cancel()
                     pollingJob = null
-                    mutableState.value = PrivoraUiState(statusMessage = "Conversation ended. Device identity keys remain stored locally.")
+                    val themePreference = mutableState.value.themePreference
+                    mutableState.value = PrivoraUiState(
+                        themePreference = themePreference,
+                        statusMessage = "Conversation ended. Device identity keys remain stored locally.",
+                    )
                 }
                 .onFailure(::showError)
         }
@@ -309,5 +374,7 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
 
     private companion object {
         const val POLL_INTERVAL_MS = 2_000L
+        const val ROLE_INVITER = "inviter"
+        const val THEME_KEY = "app.theme"
     }
 }

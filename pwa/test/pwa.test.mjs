@@ -21,7 +21,7 @@ import {
   parseInvite,
 } from '../relay.js';
 import { initSignal } from '../signal.js';
-import { ConversationEngine } from '../engine.js';
+import { ConversationEngine, MAX_MEDIA_BYTES, MAX_MEDIA_ITEMS, pruneMedia } from '../engine.js';
 
 await initSignal(readFileSync(new URL('../vendor/signal_wasm_bg.wasm', import.meta.url)));
 
@@ -200,6 +200,60 @@ test('two PWA devices pair, chat, verify, restart and close through the relay', 
   await pollUntil(engineB, (state) => state?.messages.some((message) => message.text === 'hello from the inviter'), 'first message');
   assert.equal(engineB.state.messages.find((message) => message.text === 'hello from the inviter').outgoing, false);
 
+  // Reaction round trip: both devices show it, and the same emoji again removes it.
+  const firstMessage = engineB.state.messages.find((message) => message.text === 'hello from the inviter');
+  await engineB.sendReaction(firstMessage.id, '👍');
+  await pollUntil(engineA, (state) => state?.messages.some((message) => message.reaction === '👍'), 'reaction on inviter');
+  assert.equal(engineB.state.messages.find((message) => message.id === firstMessage.id).reaction, '👍');
+  await engineA.sendReaction(firstMessage.id, '👍');
+  await pollUntil(engineB, (state) => state?.messages.every((message) => !message.reaction), 'reaction removed on joiner');
+  assert.ok(engineA.state.messages.every((message) => !message.reaction));
+  await assert.rejects(engineA.sendReaction(firstMessage.id, 'x'), /Unsupported reaction/);
+
+  // Voice message round trip: audio bytes stay intact and arrive encrypted.
+  const audioBytes = Uint8Array.from({ length: 2048 }, (_, index) => index % 251);
+  const audioData = toBase64(audioBytes);
+  await engineA.sendVoice({ data: audioData, mime: 'audio/webm;codecs=opus', duration: 1.5 });
+  await pollUntil(engineB, (state) => state?.messages.some((message) => message.kind === 'voice'), 'voice message');
+  const receivedVoice = engineB.state.messages.find((message) => message.kind === 'voice');
+  assert.equal(receivedVoice.audio, audioData);
+  assert.equal(receivedVoice.mime, 'audio/webm;codecs=opus');
+  assert.equal(receivedVoice.duration, 1.5);
+  assert.equal(receivedVoice.outgoing, false);
+  await assert.rejects(
+    engineA.sendVoice({ data: audioData, mime: 'text/plain', duration: 1 }),
+    /Unsupported voice message format/,
+  );
+  await assert.rejects(
+    engineA.sendVoice({ data: audioData, mime: 'audio/webm', duration: 60 }),
+    /30 seconds or shorter/,
+  );
+
+  // Picture round trip: image bytes stay intact and arrive encrypted.
+  const imageBytes = Uint8Array.from({ length: 2048 }, (_, index) => (index * 3) % 251);
+  const imageData = toBase64(imageBytes);
+  await engineB.sendImage({ data: imageData, mime: 'image/jpeg' });
+  await pollUntil(engineA, (state) => state?.messages.some((message) => message.kind === 'image'), 'picture');
+  const receivedImage = engineA.state.messages.find((message) => message.kind === 'image');
+  assert.equal(receivedImage.image, imageData);
+  assert.equal(receivedImage.mime, 'image/jpeg');
+  assert.equal(receivedImage.outgoing, false);
+  await assert.rejects(
+    engineA.sendImage({ data: imageData, mime: 'image/svg+xml' }),
+    /Unsupported picture format/,
+  );
+
+  // A maximum-size picture must pass the engine, the relay body limit and decryption.
+  const maxImageBytes = new Uint8Array(128 * 1024);
+  for (let index = 0; index < maxImageBytes.length; index += 1) maxImageBytes[index] = (index * 7) % 251;
+  const maxImageData = toBase64(maxImageBytes);
+  await engineA.sendImage({ data: maxImageData, mime: 'image/jpeg' });
+  await pollUntil(engineB, (state) => state?.messages.some((m) => m.kind === 'image' && m.image === maxImageData), 'max picture');
+  await assert.rejects(
+    engineA.sendImage({ data: toBase64(new Uint8Array(128 * 1024 + 1)), mime: 'image/jpeg' }),
+    /128 KB or smaller/,
+  );
+
   // Simulate a phone reload: drop in-memory engines and restore from saved state.
   engineA = new ConversationEngine({ storage: storageA });
   engineB = new ConversationEngine({ storage: storageB });
@@ -213,4 +267,60 @@ test('two PWA devices pair, chat, verify, restart and close through the relay', 
   await engineB.endConversation();
   assert.equal(engineB.state, null);
   await pollUntil(engineA, (state) => state === null, 'inviter sees closed conversation');
+});
+
+test('PWA caps saved media, clears media on request and reports the 256 KB text limit', async () => {
+  const baseState = {
+    version: 1,
+    role: 'inviter',
+    messages: [],
+    handledIds: [],
+    outbox: [],
+    signal: {},
+  };
+  const engine = new ConversationEngine({ storage: new MemoryStorage() });
+  engine.state = { ...baseState, rev: 1, isConnected: true };
+  await assert.rejects(engine.sendText('a'.repeat(256 * 1024 + 1)), /256 KB or smaller/);
+
+  // Item cap: the oldest picture loses its data, the newest stays.
+  const many = Array.from({ length: MAX_MEDIA_ITEMS + 3 }, (_, index) => ({
+    id: `image-${index}`,
+    kind: 'image',
+    mime: 'image/jpeg',
+    image: toBase64(new Uint8Array(8).fill(index % 200)),
+    outgoing: false,
+    status: 'received',
+    time: index,
+  }));
+  const capped = pruneMedia([{ id: 'text', text: 'keep me', status: 'received' }, ...many]);
+  assert.equal(capped[0].text, 'keep me');
+  assert.equal(capped[1].mediaRemoved, true);
+  assert.equal(capped[1].image, undefined);
+  assert.equal(capped.at(-1).image, many.at(-1).image);
+  assert.equal(capped.filter((message) => message.image).length, MAX_MEDIA_ITEMS);
+
+  // Byte cap: old voice data is removed until the saved size fits.
+  const large = 'A'.repeat(200_000);
+  const voices = Array.from({ length: Math.ceil(MAX_MEDIA_BYTES / large.length) + 2 }, (_, index) => ({
+    id: `voice-${index}`,
+    kind: 'voice',
+    mime: 'audio/webm',
+    duration: 1,
+    audio: large,
+    outgoing: false,
+    status: 'received',
+    time: index,
+  }));
+  const trimmed = pruneMedia(voices);
+  const savedBytes = trimmed.reduce((sum, message) => sum + (message.audio?.length ?? 0), 0);
+  assert.ok(savedBytes <= MAX_MEDIA_BYTES);
+  assert.equal(trimmed.at(-1).audio, large);
+  assert.equal(trimmed[0].mediaRemoved, true);
+
+  // Manual cleanup removes all saved picture and voice data but keeps the rows.
+  engine.state = { ...baseState, messages: many.slice(0, 3) };
+  assert.equal(await engine.clearMedia(), 3);
+  assert.equal(engine.state.messages.length, 3);
+  assert.ok(engine.state.messages.every((message) => message.mediaRemoved && !message.image));
+  assert.equal(await engine.clearMedia(), 0);
 });

@@ -28,7 +28,7 @@ import com.privora.app.ui.components.SurfaceCard
 import com.privora.app.ui.theme.Canvas
 import com.privora.app.ui.theme.Ink
 import com.privora.app.ui.theme.MutedInk
-import com.privora.app.ui.theme.Primary
+import com.privora.app.ui.theme.PrimaryText
 
 @Composable
 internal fun CreateInviteScreen(
@@ -67,7 +67,7 @@ internal fun CreateInviteScreen(
                     textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
                 )
                 TextButton(onClick = { clipboardManager.setText(AnnotatedString(state.generatedInviteCode)) }) {
-                    Text("Copy invitation code", color = Primary, fontWeight = FontWeight.SemiBold)
+                    Text("Copy invitation code", color = PrimaryText, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

@@ -16,12 +16,14 @@ import com.privora.app.domain.model.PersistedConversation
 import com.privora.app.domain.model.QueueCredentials
 import com.privora.app.domain.model.SenderBindAction
 import com.privora.app.domain.model.StoredChatMessage
+import com.privora.app.domain.model.REACTION_EMOJIS
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -131,8 +133,141 @@ class PrivoraChatRepository(
             require(normalizedText.toByteArray(StandardCharsets.UTF_8).size <= MAX_MESSAGE_BYTES) {
                 "Messages must be ${MAX_MESSAGE_BYTES / 1024} KB or smaller."
             }
-            val payload = JsonObject().apply { addProperty("text", normalizedText) }
-            enqueueEncryptedPayload(payload, messageText = normalizedText, packetKind = "message")
+            val messageId = UUID.randomUUID().toString()
+            val payload = JsonObject().apply {
+                addProperty("text", normalizedText)
+                addProperty("id", messageId)
+            }
+            enqueueEncryptedPayload(
+                payload = payload,
+                packetKind = "message",
+                messageIdOverride = messageId,
+                messageBuilder = {
+                    StoredChatMessage(
+                        id = messageId,
+                        text = normalizedText,
+                        isOutgoing = true,
+                        createdAtEpochMs = System.currentTimeMillis(),
+                        deliveryStatus = DELIVERY_QUEUED,
+                        kind = KIND_TEXT,
+                    )
+                },
+            )
+            runCatching { flushOutbox() }
+        }
+    }
+
+    suspend fun sendImage(imageBase64: String, mime: String) = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            val current = requireConversation()
+            check(current.isConnected) { "The secure conversation is not connected yet." }
+            val imageMime = mime.trim().lowercase()
+            require(IMAGE_MIME_PATTERN.matches(imageMime)) { "Unsupported picture format." }
+            val bytes = runCatching {
+                com.privora.app.data.crypto.CryptoPrimitives.base64Decode(imageBase64)
+            }.getOrElse { throw IllegalArgumentException("The picture is damaged.") }
+            require(bytes.isNotEmpty()) { "The picture is empty." }
+            require(bytes.size <= MAX_IMAGE_BYTES) {
+                "Pictures must be ${MAX_IMAGE_BYTES / 1024} KB or smaller."
+            }
+            val image = JsonObject().apply {
+                addProperty("mime", imageMime)
+                addProperty("data", imageBase64)
+            }
+            val messageId = UUID.randomUUID().toString()
+            val payload = JsonObject().apply {
+                add("image", image)
+                addProperty("id", messageId)
+            }
+            enqueueEncryptedPayload(
+                payload = payload,
+                packetKind = "message",
+                messageIdOverride = messageId,
+                messageBuilder = {
+                    StoredChatMessage(
+                        id = messageId,
+                        text = "",
+                        isOutgoing = true,
+                        createdAtEpochMs = System.currentTimeMillis(),
+                        deliveryStatus = DELIVERY_QUEUED,
+                        kind = KIND_IMAGE,
+                        imageBase64 = imageBase64,
+                        imageMime = imageMime,
+                    )
+                },
+            )
+            runCatching { flushOutbox() }
+        }
+    }
+
+    suspend fun sendVoice(audioBase64: String, mime: String, durationSeconds: Double) = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            val current = requireConversation()
+            check(current.isConnected) { "The secure conversation is not connected yet." }
+            val audioMime = mime.trim()
+            require(VOICE_MIME_PATTERN.matches(audioMime)) { "Unsupported voice message format." }
+            val bytes = runCatching {
+                com.privora.app.data.crypto.CryptoPrimitives.base64Decode(audioBase64)
+            }.getOrElse { throw IllegalArgumentException("The voice message is damaged.") }
+            require(bytes.isNotEmpty()) { "The recording was empty." }
+            require(bytes.size <= MAX_VOICE_BYTES) {
+                "Voice messages must be ${MAX_VOICE_BYTES / 1024} KB or smaller."
+            }
+            require(durationSeconds.isFinite() && durationSeconds > 0 && durationSeconds <= MAX_VOICE_SECONDS + 2) {
+                "Voice messages must be ${MAX_VOICE_SECONDS.toInt()} seconds or shorter."
+            }
+            val duration = (durationSeconds * 10).roundToInt() / 10.0
+            val voice = JsonObject().apply {
+                addProperty("mime", audioMime)
+                addProperty("duration", duration)
+                addProperty("data", audioBase64)
+            }
+            val messageId = UUID.randomUUID().toString()
+            val payload = JsonObject().apply {
+                add("voice", voice)
+                addProperty("id", messageId)
+            }
+            enqueueEncryptedPayload(
+                payload = payload,
+                packetKind = "message",
+                messageIdOverride = messageId,
+                messageBuilder = {
+                    StoredChatMessage(
+                        id = messageId,
+                        text = "",
+                        isOutgoing = true,
+                        createdAtEpochMs = System.currentTimeMillis(),
+                        deliveryStatus = DELIVERY_QUEUED,
+                        kind = KIND_VOICE,
+                        audioBase64 = audioBase64,
+                        audioMime = audioMime,
+                        audioDurationSec = duration,
+                    )
+                },
+            )
+            runCatching { flushOutbox() }
+        }
+    }
+
+    /** Sends a reaction to one message. The same emoji again removes it. */
+    suspend fun sendReaction(targetMessageId: String, emoji: String) = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            val current = requireConversation()
+            check(current.isConnected) { "The secure conversation is not connected yet." }
+            val target = current.messages.firstOrNull {
+                it.id == targetMessageId && it.deliveryStatus != DELIVERY_SYSTEM
+            } ?: throw IllegalArgumentException("That message is no longer available.")
+            val requested = emoji.trim()
+            require(requested.isEmpty() || REACTION_EMOJIS.contains(requested)) { "Unsupported reaction." }
+            val nextEmoji = if (requested.isNotEmpty() && requested == target.reaction) "" else requested
+            val reaction = JsonObject().apply {
+                addProperty("target", targetMessageId)
+                addProperty("emoji", nextEmoji)
+            }
+            val payload = JsonObject().apply { add("reaction", reaction) }
+            enqueueEncryptedPayload(payload = payload, packetKind = "message")
+            val latest = requireConversation()
+            persist(latest.copy(messages = applyReaction(latest.messages, targetMessageId, nextEmoji)))
             runCatching { flushOutbox() }
         }
     }
@@ -228,7 +363,6 @@ class PrivoraChatRepository(
             val closePayload = JsonObject().apply { addProperty("close", 1) }
             enqueueEncryptedPayload(
                 closePayload,
-                messageText = null,
                 packetKind = "close",
                 markLocalCloseRequested = true,
             )
@@ -303,7 +437,6 @@ class PrivoraChatRepository(
                 }
                 enqueueEncryptedPayload(
                     reply,
-                    messageText = null,
                     packetKind = "reply",
                     clearPendingBindAction = pendingBind.action,
                 )
@@ -312,7 +445,6 @@ class PrivoraChatRepository(
                 val hello = JsonObject().apply { addProperty("hello", 1) }
                 enqueueEncryptedPayload(
                     hello,
-                    messageText = null,
                     packetKind = "hello",
                     clearPendingBindAction = pendingBind.action,
                 )
@@ -322,8 +454,9 @@ class PrivoraChatRepository(
 
     private suspend fun enqueueEncryptedPayload(
         payload: JsonObject,
-        messageText: String?,
         packetKind: String,
+        messageBuilder: ((String) -> StoredChatMessage)? = null,
+        messageIdOverride: String? = null,
         clearPendingBindAction: SenderBindAction? = null,
         markLocalCloseRequested: Boolean = false,
     ) {
@@ -336,7 +469,7 @@ class PrivoraChatRepository(
         val paddingLength = PADDING_BLOCK_BYTES - (jsonBytes.size % PADDING_BLOCK_BYTES)
         val paddedText = payload.toString() + " ".repeat(paddingLength)
         val plaintext = paddedText.toByteArray(StandardCharsets.UTF_8)
-        val messageId = UUID.randomUUID().toString()
+        val messageId = messageIdOverride ?: UUID.randomUUID().toString()
 
         signalEngine.encryptAndCommit(current.localRole, current.peerRole, plaintext) { wireMessage ->
             val latest = requireConversation()
@@ -345,16 +478,10 @@ class PrivoraChatRepository(
                 ciphertextBase64 = com.privora.app.data.crypto.CryptoPrimitives.base64Encode(wireMessage),
                 kind = packetKind,
             )
-            val messages = if (messageText == null) {
+            val messages = if (messageBuilder == null) {
                 latest.messages
             } else {
-                boundedMessages(latest.messages + StoredChatMessage(
-                    id = messageId,
-                    text = messageText,
-                    isOutgoing = true,
-                    createdAtEpochMs = System.currentTimeMillis(),
-                    deliveryStatus = DELIVERY_QUEUED,
-                ))
+                boundedMessages(latest.messages + messageBuilder(messageId))
             }
             if (clearPendingBindAction != null) {
                 check(latest.pendingSenderBind?.action == clearPendingBindAction) {
@@ -440,13 +567,100 @@ class PrivoraChatRepository(
             return current.copy(handledRelayMessageIds = handledIds, isConnected = true)
         }
 
+        if (payload.has("image") && payload.get("image").isJsonObject) {
+            val image = payload.getAsJsonObject("image")
+            val imageMime = image.get("mime")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase().orEmpty()
+            val imageData = image.get("data")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            val bytes = runCatching {
+                com.privora.app.data.crypto.CryptoPrimitives.base64Decode(imageData)
+            }.getOrNull()
+            if (IMAGE_MIME_PATTERN.matches(imageMime) &&
+                bytes != null &&
+                bytes.isNotEmpty() &&
+                bytes.size <= MAX_IMAGE_BYTES
+            ) {
+                return current.copy(
+                    handledRelayMessageIds = handledIds,
+                    messages = boundedMessages(current.messages + StoredChatMessage(
+                        id = incomingMessageId(payload, relayMessageId),
+                        text = "",
+                        isOutgoing = false,
+                        createdAtEpochMs = System.currentTimeMillis(),
+                        deliveryStatus = DELIVERY_RECEIVED,
+                        kind = KIND_IMAGE,
+                        imageBase64 = imageData,
+                        imageMime = imageMime,
+                    )),
+                )
+            }
+            return current.copy(
+                handledRelayMessageIds = handledIds,
+                messages = boundedMessages(current.messages + systemMessage("Rejected an unsupported picture.")),
+            )
+        }
+
+        if (payload.has("voice") && payload.get("voice").isJsonObject) {
+            val voice = payload.getAsJsonObject("voice")
+            val audioMime = voice.get("mime")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            val audioData = voice.get("data")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            val duration = runCatching { voice.get("duration")?.asDouble }.getOrNull()
+            val bytes = runCatching {
+                com.privora.app.data.crypto.CryptoPrimitives.base64Decode(audioData)
+            }.getOrNull()
+            if (VOICE_MIME_PATTERN.matches(audioMime) &&
+                bytes != null &&
+                bytes.isNotEmpty() &&
+                bytes.size <= MAX_VOICE_BYTES &&
+                duration != null &&
+                duration.isFinite() &&
+                duration > 0 &&
+                duration <= MAX_VOICE_SECONDS + 2
+            ) {
+                val roundedDuration = (duration * 10).roundToInt() / 10.0
+                return current.copy(
+                    handledRelayMessageIds = handledIds,
+                    messages = boundedMessages(current.messages + StoredChatMessage(
+                        id = incomingMessageId(payload, relayMessageId),
+                        text = "",
+                        isOutgoing = false,
+                        createdAtEpochMs = System.currentTimeMillis(),
+                        deliveryStatus = DELIVERY_RECEIVED,
+                        kind = KIND_VOICE,
+                        audioBase64 = audioData,
+                        audioMime = audioMime,
+                        audioDurationSec = roundedDuration,
+                    )),
+                )
+            }
+            return current.copy(
+                handledRelayMessageIds = handledIds,
+                messages = boundedMessages(current.messages + systemMessage("Rejected an unsupported voice message.")),
+            )
+        }
+
+        if (payload.has("reaction") && payload.get("reaction").isJsonObject) {
+            val reaction = payload.getAsJsonObject("reaction")
+            val target = reaction.get("target")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            val emoji = reaction.get("emoji")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            if (target.isNotEmpty() &&
+                target.length <= MAX_REACTION_TARGET_LENGTH &&
+                (emoji.isEmpty() || REACTION_EMOJIS.contains(emoji))
+            ) {
+                return current.copy(
+                    handledRelayMessageIds = handledIds,
+                    messages = applyReaction(current.messages, target, emoji),
+                )
+            }
+            return current.copy(handledRelayMessageIds = handledIds)
+        }
+
         if (payload.has("text") && payload.get("text").isJsonPrimitive) {
             val text = payload.get("text").asString
             if (text.isNotBlank()) {
                 return current.copy(
                     handledRelayMessageIds = handledIds,
                     messages = boundedMessages(current.messages + StoredChatMessage(
-                        id = relayMessageId,
+                        id = incomingMessageId(payload, relayMessageId),
                         text = text,
                         isOutgoing = false,
                         createdAtEpochMs = System.currentTimeMillis(),
@@ -457,6 +671,30 @@ class PrivoraChatRepository(
         }
 
         return current.copy(handledRelayMessageIds = handledIds)
+    }
+
+    // Uses the shared message id from the payload so reactions can find the message.
+    private fun incomingMessageId(payload: JsonObject, relayMessageId: String): String {
+        val id = payload.get("id")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        return if (MESSAGE_ID_PATTERN.matches(id)) id else relayMessageId
+    }
+
+    // Sets or removes the reaction on one message. An empty emoji removes it.
+    private fun applyReaction(
+        messages: List<StoredChatMessage>,
+        targetId: String,
+        emoji: String,
+    ): List<StoredChatMessage> {
+        var changed = false
+        val next = messages.map { message ->
+            if (message.id != targetId || message.deliveryStatus == DELIVERY_SYSTEM) {
+                message
+            } else {
+                changed = true
+                message.copy(reaction = emoji.ifEmpty { null })
+            }
+        }
+        return if (changed) next else messages
     }
 
     private fun parsePayloadSafely(plaintext: ByteArray): JsonObject? = runCatching {
@@ -529,7 +767,17 @@ class PrivoraChatRepository(
         private const val ROLE_JOINER = "joiner"
         private const val INVITE_SECRET_BYTES = 32
         private const val PADDING_BLOCK_BYTES = 256
-        private const val MAX_MESSAGE_BYTES = 16 * 1024
+        private const val MAX_MESSAGE_BYTES = 256 * 1024
+        private const val MAX_VOICE_BYTES = 64 * 1024
+        private const val MAX_VOICE_SECONDS = 30.0
+        private const val MAX_IMAGE_BYTES = 128 * 1024
+        private val VOICE_MIME_PATTERN = Regex("^audio/[A-Za-z0-9.+-]+(?:;\\s*codecs=[A-Za-z0-9.,\"_-]+)?$")
+        private val IMAGE_MIME_PATTERN = Regex("^image/(jpeg|png|webp|gif)$")
+        private const val KIND_TEXT = "text"
+        private const val KIND_VOICE = "voice"
+        private const val KIND_IMAGE = "image"
+        private const val MAX_REACTION_TARGET_LENGTH = 64
+        private val MESSAGE_ID_PATTERN = Regex("^[A-Za-z0-9_-]{8,64}$")
         private const val MAX_HANDLED_RELAY_IDS = 512
         private const val MAX_STORED_MESSAGES = 5_000
         private const val MAX_PENDING_OUTBOX_MESSAGES = 500

@@ -1,5 +1,6 @@
 package com.privora.app.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -30,8 +31,12 @@ import com.privora.app.ui.theme.Border
 import com.privora.app.ui.theme.ErrorBackground
 import com.privora.app.ui.theme.ErrorInk
 import com.privora.app.ui.theme.Ink
+import com.privora.app.ui.theme.LocalDarkTheme
+import com.privora.app.ui.theme.LocalToggleTheme
 import com.privora.app.ui.theme.MutedInk
+import com.privora.app.ui.theme.OnPrimary
 import com.privora.app.ui.theme.Primary
+import com.privora.app.ui.theme.PrimaryText
 import com.privora.app.ui.theme.Surface
 import com.privora.app.ui.theme.WarningBackground
 import com.privora.app.ui.theme.WarningInk
@@ -41,10 +46,12 @@ internal fun BrandHeader(
     eyebrow: String = "PRIVATE MESSAGING",
     onBack: (() -> Unit)? = null,
 ) {
+    val darkTheme = LocalDarkTheme.current
+    val toggleTheme = LocalToggleTheme.current
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (onBack != null) {
             OutlinedButton(onClick = onBack, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
-                Text("← Back", color = Primary)
+                Text("← Back", color = PrimaryText)
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -55,11 +62,25 @@ internal fun BrandHeader(
                     .background(Primary, RoundedCornerShape(13.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("P", color = Surface, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                Text("P", color = OnPrimary, fontWeight = FontWeight.Bold, fontSize = 20.sp)
             }
             Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 Text("PRIVORA", color = Ink, fontWeight = FontWeight.Bold, letterSpacing = 2.sp, fontSize = 16.sp)
                 Text(eyebrow, color = MutedInk, fontSize = 9.sp, letterSpacing = 1.5.sp)
+            }
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(
+                onClick = toggleTheme,
+                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, Border),
+            ) {
+                Text(
+                    if (darkTheme) "Light" else "Dark",
+                    color = PrimaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
@@ -82,7 +103,7 @@ internal fun PrimaryAction(text: String, onClick: () -> Unit, enabled: Boolean =
         shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = Primary,
-            contentColor = Surface,
+            contentColor = OnPrimary,
             disabledContainerColor = Accent,
             disabledContentColor = MutedInk,
         ),
@@ -92,13 +113,32 @@ internal fun PrimaryAction(text: String, onClick: () -> Unit, enabled: Boolean =
 }
 
 @Composable
-internal fun SecondaryAction(text: String, onClick: () -> Unit) {
+internal fun SecondaryAction(text: String, onClick: () -> Unit, enabled: Boolean = true) {
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.fillMaxWidth().height(54.dp),
         shape = RoundedCornerShape(16.dp),
     ) {
-        Text(text, color = Primary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        Text(text, color = PrimaryText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+    }
+}
+
+@Composable
+internal fun CompactAction(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(44.dp),
+        shape = RoundedCornerShape(12.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Text(text, color = PrimaryText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
     }
 }
 

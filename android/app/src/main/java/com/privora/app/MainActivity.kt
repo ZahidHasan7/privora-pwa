@@ -6,7 +6,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.privora.app.ui.PrivoraApp
-import com.privora.app.ui.theme.PrivoraTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -17,9 +16,7 @@ class MainActivity : ComponentActivity() {
         )
         enableEdgeToEdge()
         setContent {
-            PrivoraTheme {
-                PrivoraApp()
-            }
+            PrivoraApp()
         }
     }
 }

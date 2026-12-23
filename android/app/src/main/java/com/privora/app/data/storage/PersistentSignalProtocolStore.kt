@@ -23,7 +23,7 @@ class PersistentSignalProtocolStore(
     private val keyValueStore: EncryptedKeyValueStore,
 ) : IdentityKeyStore, SessionStore, PreKeyStore, SignedPreKeyStore, KyberPreKeyStore {
 
-    private val identityKeyPair: IdentityKeyPair by lazy {
+    private val localIdentityKeyPair: IdentityKeyPair by lazy {
         val existing = keyValueStore.getBytes(KEY_LOCAL_IDENTITY)
         if (existing != null) {
             IdentityKeyPair(existing)
@@ -42,7 +42,7 @@ class PersistentSignalProtocolStore(
         }
     }
 
-    override fun getIdentityKeyPair(): IdentityKeyPair = identityKeyPair
+    override fun getIdentityKeyPair(): IdentityKeyPair = localIdentityKeyPair
 
     override fun getLocalRegistrationId(): Int = registrationId
 
