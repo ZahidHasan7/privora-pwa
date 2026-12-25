@@ -57,7 +57,15 @@ internal fun HomeScreen(
             )
             PrimaryAction(text = "Resume conversation", onClick = onResumeConversation)
         } else {
-            SurfaceCard {
+            if (state.usesDefaultRelay) {
+                SurfaceCard {
+                    SectionLabel("Relay connection")
+                    Text(
+                        "This build uses its built-in relay at ${state.relayUrl}. You do not need to enter or validate an address.",
+                        color = MutedInk, fontSize = 12.sp, lineHeight = 18.sp,
+                    )
+                }
+            } else SurfaceCard {
                 SectionLabel("Relay connection")
                 Text(
                     "The relay delivers encrypted packets. It does not receive message plaintext, but it can observe metadata such as IP address, timing and packet size.",

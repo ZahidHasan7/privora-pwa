@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.privora.app.BuildConfig
 import com.privora.app.data.crypto.InviteCodec
 import com.privora.app.data.storage.EncryptedKeyValueStore
 import com.privora.app.data.storage.PersistentSignalProtocolStore
@@ -42,6 +43,7 @@ internal data class PrivoraUiState(
     val statusMessage: String = "Choose a relay address to begin.",
     val statusIsError: Boolean = false,
     val relayIsValid: Boolean = false,
+    val usesDefaultRelay: Boolean = false,
     val joinedRelayUrl: String? = null,
     val isLoading: Boolean = false,
     val isConversationActive: Boolean = false,
@@ -65,6 +67,8 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         signalEngine = signalEngine,
         inviteCodec = InviteCodec(),
     )
+
+    private val defaultRelayUrl: String = BuildConfig.DEFAULT_RELAY_URL.trim()
 
     private val mutableState = MutableStateFlow(
         initialUiState(repository.restore()).copy(themePreference = storedThemePreference()),
@@ -273,10 +277,8 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
                     pollingJob?.cancel()
                     pollingJob = null
                     val themePreference = mutableState.value.themePreference
-                    mutableState.value = PrivoraUiState(
-                        themePreference = themePreference,
-                        statusMessage = "Conversation ended. Device identity keys remain stored locally.",
-                    )
+                    mutableState.value = freshState("Conversation ended. Device identity keys remain stored locally.")
+                        .copy(themePreference = themePreference)
                 }
                 .onFailure(::showError)
         }
@@ -357,8 +359,21 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
             uri.rawQuery == null && uri.rawFragment == null
     }.getOrDefault(false)
 
+    // State for a device with no active conversation. When a relay address is built in,
+    // it is filled in and valid, so the user never has to type or validate an address.
+    private fun freshState(statusMessage: String? = null): PrivoraUiState {
+        val hasDefault = defaultRelayUrl.isNotBlank() && isValidRelayUrl(defaultRelayUrl)
+        return PrivoraUiState(
+            relayUrl = if (hasDefault) defaultRelayUrl else "",
+            relayIsValid = hasDefault,
+            usesDefaultRelay = hasDefault,
+            statusMessage = statusMessage
+                ?: if (hasDefault) "Ready. Tap Create a one-time invitation to begin." else "Choose a relay address to begin.",
+        )
+    }
+
     private fun initialUiState(conversation: PersistedConversation?): PrivoraUiState =
-        if (conversation == null) PrivoraUiState()
+        if (conversation == null) freshState()
         else PrivoraUiState(
             screen = if (!conversation.isConnected && !conversation.localInviteCode.isNullOrBlank()) {
                 AppScreen.CREATE_INVITE

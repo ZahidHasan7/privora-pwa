@@ -21,6 +21,10 @@ android {
 
     defaultConfig {
         applicationId = "com.privora.app"
+        // Built-in relay address, so the app needs no manual address entry.
+        // Set at build time with: gradle -PdefaultRelayUrl=https://YOUR-RELAY
+        val defaultRelayUrl = providers.gradleProperty("defaultRelayUrl").orNull?.trim().orEmpty()
+        buildConfigField("String", "DEFAULT_RELAY_URL", "\"$defaultRelayUrl\"")
         minSdk = 33
         targetSdk = 35
         versionCode = 1

@@ -1,0 +1,15 @@
+# Render Blueprint: keeps the PRIVORA relay (and the PWA) online at a stable HTTPS URL.
+services:
+  - type: web
+    name: privora-relay
+    runtime: node
+    plan: free
+    rootDir: relay
+    buildCommand: npm ci && npm run build
+    startCommand: node dist/src/main.js
+    healthCheckPath: /
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: NODE_VERSION
+        value: 22
