@@ -1,9 +1,18 @@
 # Render Blueprint: keeps the PRIVORA relay (and the PWA) online at a stable HTTPS URL.
+# The free web instance has 512 MB RAM, which is not enough for the embedded PGlite
+# database, so the relay uses Render's free Postgres instead (1 GB, expires after 30 days).
+databases:
+  - name: privora-db
+    plan: free
+    region: oregon
+    databaseName: privora
+    user: privora
 services:
   - type: web
     name: privora-relay
     runtime: node
     plan: free
+    region: oregon
     rootDir: relay
     buildCommand: npm ci && npm run build
     startCommand: node dist/src/main.js
@@ -13,3 +22,7 @@ services:
         value: "0.0.0.0"
       - key: NODE_VERSION
         value: "22"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: privora-db
+          property: connectionString
