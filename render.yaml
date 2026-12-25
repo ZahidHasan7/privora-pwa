@@ -16,6 +16,7 @@ services:
     rootDir: relay
     buildCommand: npm ci && npm run build
     startCommand: node dist/src/main.js
+    autoDeployTrigger: commit
     healthCheckPath: /
     envVars:
       - key: HOST
