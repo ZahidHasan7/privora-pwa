@@ -473,6 +473,7 @@ function onState(state) {
     if (ui.recording) stopRecording(true);
     stopPlayback();
     ui.screen = 'home';
+    ui.relayUrl = defaultRelayUrl() || ui.relayUrl;
     ui.safetyNumber = '';
     ui.draft = '';
     ui.inviteCodeDraft = '';
@@ -861,31 +862,39 @@ function homeScreen() {
       }),
     );
   } else {
+    const builtInRelay = defaultRelayUrl();
     children.push(
       surfaceCard(
         h('div', { class: 'section-label', text: 'RELAY CONNECTION' }),
-        h('p', {
-          class: 'body-text',
-          text: 'The relay delivers encrypted packets. It does not receive message plaintext, but it can observe metadata such as IP address, timing and packet size.',
-        }),
-        h('label', { class: 'field-label', for: 'relay-url', text: 'HTTPS relay URL' }),
-        h('input', {
-          id: 'relay-url',
-          class: 'text-field',
-          type: 'url',
-          inputmode: 'url',
-          autocomplete: 'off',
-          autocapitalize: 'off',
-          spellcheck: 'false',
-          placeholder: 'https://relay.example.com',
-          value: ui.relayUrl,
-          oninput: (event) => {
-            ui.relayUrl = event.target.value;
-            ui.relayValid = false;
-          },
-        }),
-        secondaryButton('Validate relay address', validateRelayInput, { disabled: ui.loading }),
-        ui.relayValid ? h('p', { class: 'hint-text', text: 'Relay URL format looks valid.' }) : null,
+        builtInRelay
+          ? h('p', {
+              class: 'body-text',
+              text: `This app uses its built-in relay at ${ui.relayUrl || builtInRelay}. You do not need to enter or validate an address.`,
+            })
+          : [
+              h('p', {
+                class: 'body-text',
+                text: 'The relay delivers encrypted packets. It does not receive message plaintext, but it can observe metadata such as IP address, timing and packet size.',
+              }),
+              h('label', { class: 'field-label', for: 'relay-url', text: 'HTTPS relay URL' }),
+              h('input', {
+                id: 'relay-url',
+                class: 'text-field',
+                type: 'url',
+                inputmode: 'url',
+                autocomplete: 'off',
+                autocapitalize: 'off',
+                spellcheck: 'false',
+                placeholder: 'https://relay.example.com',
+                value: ui.relayUrl,
+                oninput: (event) => {
+                  ui.relayUrl = event.target.value;
+                  ui.relayValid = false;
+                },
+              }),
+              secondaryButton('Validate relay address', validateRelayInput, { disabled: ui.loading }),
+              ui.relayValid ? h('p', { class: 'hint-text', text: 'Relay URL format looks valid.' }) : null,
+            ],
       ),
       h(
         'div',

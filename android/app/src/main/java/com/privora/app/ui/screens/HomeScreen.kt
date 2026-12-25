@@ -18,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
+import com.privora.app.BuildConfig
 import com.privora.app.ui.PrivoraUiState
 import com.privora.app.ui.components.BrandHeader
 import com.privora.app.ui.components.PrimaryAction
@@ -100,6 +101,6 @@ internal fun HomeScreen(
             Text("Signal keys, ratchet state, queued packets and chat history are stored in an encrypted file protected by Android Keystore and excluded from Android backup.", color = MutedInk, fontSize = 12.sp, lineHeight = 18.sp)
         }
         if (state.statusMessage.isNotBlank()) StatusCard(state.statusMessage, state.statusIsError)
-        Text("PRIVORA • ANDROID DEVELOPMENT BUILD", color = MutedInk, fontSize = 10.sp, letterSpacing = 1.3.sp)
+        Text("PRIVORA • ANDROID DEVELOPMENT BUILD ${BuildConfig.VERSION_NAME}", color = MutedInk, fontSize = 10.sp, letterSpacing = 1.3.sp)
     }
 }

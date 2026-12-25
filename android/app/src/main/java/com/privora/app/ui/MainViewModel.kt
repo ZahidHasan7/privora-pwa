@@ -304,12 +304,16 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
 
     private fun syncConversationState(conversation: PersistedConversation?) {
         if (conversation == null) {
+            val hasDefault = hasDefaultRelay()
             mutableState.update { current ->
                 if (!current.isConversationActive) current
                 else current.copy(
                     screen = AppScreen.HOME,
                     isConversationActive = false,
                     isConnected = false,
+                    relayUrl = if (hasDefault) defaultRelayUrl else current.relayUrl,
+                    relayIsValid = hasDefault || current.relayIsValid,
+                    usesDefaultRelay = hasDefault,
                     generatedInviteCode = "",
                     messages = emptyList(),
                     safetyNumber = "",
@@ -359,10 +363,12 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
             uri.rawQuery == null && uri.rawFragment == null
     }.getOrDefault(false)
 
+    private fun hasDefaultRelay(): Boolean = defaultRelayUrl.isNotBlank() && isValidRelayUrl(defaultRelayUrl)
+
     // State for a device with no active conversation. When a relay address is built in,
     // it is filled in and valid, so the user never has to type or validate an address.
     private fun freshState(statusMessage: String? = null): PrivoraUiState {
-        val hasDefault = defaultRelayUrl.isNotBlank() && isValidRelayUrl(defaultRelayUrl)
+        val hasDefault = hasDefaultRelay()
         return PrivoraUiState(
             relayUrl = if (hasDefault) defaultRelayUrl else "",
             relayIsValid = hasDefault,
@@ -381,6 +387,7 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
                 AppScreen.CONVERSATION
             },
             relayUrl = conversation.relayUrl,
+            usesDefaultRelay = hasDefaultRelay(),
             statusMessage = "Restoring your encrypted conversation…",
             isConversationActive = true,
             isConnected = conversation.isConnected,
