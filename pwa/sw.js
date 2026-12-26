@@ -1,6 +1,6 @@
 // App-shell service worker for the PRIVORA PWA. Relay API calls are never cached.
 
-const CACHE_NAME = 'privora-shell-v13';
+const CACHE_NAME = 'privora-shell-v14';
 const SHELL_FILES = [
   './',
   './index.html',

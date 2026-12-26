@@ -1,9 +1,11 @@
 package com.privora.app.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -68,6 +71,7 @@ import com.privora.app.ui.theme.Primary
 import com.privora.app.ui.theme.PrimaryText
 import com.privora.app.ui.theme.Surface
 import kotlinx.coroutines.delay
+import java.util.Date
 import kotlin.math.roundToInt
 
 private const val MAX_VOICE_SECONDS = 30
@@ -76,6 +80,13 @@ private const val MAX_VOICE_BYTES = 64 * 1024
 private fun formatDuration(seconds: Double): String {
     val total = maxOf(0, seconds.roundToInt())
     return "${total / 60}:${(total % 60).toString().padStart(2, '0')}"
+}
+
+private fun formatMessageTime(context: Context, epochMs: Long): String {
+    val date = Date(epochMs)
+    val time = DateFormat.getTimeFormat(context).format(date)
+    val sameDay = DateFormat.format("yyyyMMdd", date) == DateFormat.format("yyyyMMdd", Date())
+    return if (sameDay) time else "${DateFormat.getMediumDateFormat(context).format(date)} $time"
 }
 
 @Composable
@@ -212,7 +223,7 @@ internal fun ConversationScreen(
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().background(Canvas).padding(horizontal = 16.dp, vertical = 14.dp),
+        modifier = Modifier.fillMaxSize().background(Canvas).padding(horizontal = 16.dp, vertical = 14.dp).imePadding(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         BrandHeader(eyebrow = "PRIVATE CHAT", onBack = onBack)
@@ -276,7 +287,7 @@ internal fun ConversationScreen(
                 placeholder = { Text(if (state.isConnected) "Write a message" else "Pairing…") },
                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { if (state.isConnected && !isRecording) onSend() }),
+                keyboardActions = KeyboardActions(onSend = { if (state.isConnected && !state.isLoading && !isRecording) onSend() }),
             )
             Button(
                 onClick = onSend,
@@ -358,6 +369,8 @@ private fun ChatMessageBubble(
     val outgoing = message.isOutgoing
     val arrangement = if (outgoing) Arrangement.End else Arrangement.Start
     val textColor = if (outgoing) OnPrimary else Ink
+    val context = LocalContext.current
+    val timeLabel = remember(message.createdAtEpochMs) { formatMessageTime(context, message.createdAtEpochMs) }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = arrangement) {
         Column(
             modifier = Modifier.fillMaxWidth(0.88f),
@@ -425,12 +438,22 @@ private fun ChatMessageBubble(
                 } else {
                     Text(message.text, color = textColor, fontSize = 14.sp, lineHeight = 20.sp)
                 }
-                Text(
-                    message.deliveryStatus.uppercase(),
-                    color = if (outgoing) OnPrimary.copy(alpha = 0.72f) else MutedInk,
-                    fontSize = 9.sp,
+                Row(
                     modifier = Modifier.align(Alignment.End).padding(top = 5.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        timeLabel,
+                        color = if (outgoing) OnPrimary.copy(alpha = 0.72f) else MutedInk,
+                        fontSize = 9.sp,
+                    )
+                    Text(
+                        message.deliveryStatus.uppercase(),
+                        color = if (outgoing) OnPrimary.copy(alpha = 0.72f) else MutedInk,
+                        fontSize = 9.sp,
+                    )
+                }
             }
 
             Row(

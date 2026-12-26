@@ -5,11 +5,14 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildApp, Db, purge, SCHEMA } from './app.js';
+import { createFcmSenderFromEnv } from './push.js';
 
 // Without DATABASE_URL an embedded PostgreSQL stores data in ./relay-data.
 const db: Db = process.env.DATABASE_URL ? new pg.Pool({ connectionString: process.env.DATABASE_URL }) : (new PGlite('./relay-data') as unknown as Db);
 for (const sql of SCHEMA) await db.query(sql);
-const app = await buildApp(db);
+const pushSender = createFcmSenderFromEnv();
+if (!pushSender) console.log('FCM push notifications are off: FIREBASE_SERVICE_ACCOUNT is not set');
+const app = await buildApp(db, { pushSender: pushSender ?? undefined });
 setInterval(() => purge(db, Date.now()).catch(() => console.error('purge failed')), 60_000);
 
 // Serve the installable web app from the same origin as the relay API.

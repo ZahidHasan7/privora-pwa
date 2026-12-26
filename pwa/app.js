@@ -143,6 +143,14 @@ function formatDuration(seconds) {
   return `${minutes}:${String(total % 60).padStart(2, '0')}`;
 }
 
+function formatMessageTime(ms) {
+  const date = new Date(Number(ms));
+  if (Number.isNaN(date.getTime())) return '';
+  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const sameDay = date.toDateString() === new Date().toDateString();
+  return sameDay ? time : `${date.toLocaleDateString()} ${time}`;
+}
+
 function bytesToBase64(bytes) {
   let binary = '';
   const chunkSize = 0x8000;
@@ -1088,6 +1096,8 @@ function messageBubble(message) {
             h('span', { class: 'voice-label', text: 'Voice' }),
           )
       : h('div', { class: 'message-text', text: message.text });
+  const timeLabel = formatMessageTime(message.time);
+  const meta = timeLabel ? `${timeLabel} · ${message.status.toUpperCase()}` : message.status.toUpperCase();
   const pickerOpen = ui.reactPickerFor === message.id;
   const reactionRow = h(
     'div',
@@ -1137,7 +1147,7 @@ function messageBubble(message) {
         'div',
         { class: `message-bubble ${outgoing ? 'bubble-outgoing' : 'bubble-incoming'}` },
         body,
-        h('div', { class: 'message-meta', text: message.status.toUpperCase() }),
+        h('div', { class: 'message-meta', text: meta }),
       ),
       reactionRow,
     ),

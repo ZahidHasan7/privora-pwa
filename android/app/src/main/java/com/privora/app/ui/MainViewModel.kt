@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.res.Configuration
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.privora.app.BuildConfig
 import com.privora.app.data.crypto.InviteCodec
@@ -13,6 +15,9 @@ import com.privora.app.domain.crypto.LibSignalProtocolEngine
 import com.privora.app.domain.model.PersistedConversation
 import com.privora.app.domain.model.StoredChatMessage
 import com.privora.app.domain.repository.PrivoraChatRepository
+import com.privora.app.notifications.MessageNotifications
+import com.privora.app.notifications.PushTokenStore
+import com.privora.app.notifications.PushTokens
 import com.privora.app.ui.media.ImageCompressor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,14 +80,22 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
     )
     val state: StateFlow<PrivoraUiState> = mutableState.asStateFlow()
     private var pollingJob: Job? = null
+    private var lastPushQueueId: String? = null
+    private var pushSyncTick = 0
 
     init {
         viewModelScope.launch {
             repository.conversation.collect { conversation ->
+                notifyNewIncomingMessages(conversation)
                 syncConversationState(conversation)
                 if (conversation != null) {
+                    if (conversation.inbound.recipientId != lastPushQueueId) {
+                        lastPushQueueId = conversation.inbound.recipientId
+                        viewModelScope.launch { runCatching { syncPushRegistration() } }
+                    }
                     startPolling()
                 } else {
+                    lastPushQueueId = null
                     pollingJob?.cancel()
                     pollingJob = null
                 }
@@ -297,9 +310,42 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
                             ) else current
                         }
                     }
+                if (pushSyncTick <= 0) {
+                    pushSyncTick = PUSH_SYNC_TICKS
+                    runCatching { syncPushRegistration() }
+                } else {
+                    pushSyncTick -= 1
+                }
                 delay(POLL_INTERVAL_MS)
             }
         }
+    }
+
+    // Sends this device's FCM token to the relay once per queue. Retried while active.
+    private suspend fun syncPushRegistration() {
+        val conversation = repository.restore() ?: return
+        val app = getApplication<Application>()
+        val recipientId = conversation.inbound.recipientId
+        if (PushTokenStore.isRegistered(app, recipientId)) return
+        val token = PushTokenStore.token(app)
+            ?: PushTokens.fetch(app)?.also { PushTokenStore.saveToken(app, it) }
+            ?: return
+        if (PushTokenStore.isRegistered(app, recipientId)) return
+        repository.registerPushToken(token)
+        PushTokenStore.markRegistered(app, recipientId, token)
+    }
+
+    private fun notifyNewIncomingMessages(conversation: PersistedConversation?) {
+        if (conversation == null) return
+        // FCM shows notifications for the background and closed app. Keep local
+        // notifications only as a fallback when Firebase is not configured.
+        if (PushTokenStore.token(getApplication()) != null) return
+        if (ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        val knownIds = mutableState.value.messages.mapTo(HashSet()) { it.id }
+        val count = conversation.messages.count {
+            !it.isOutgoing && it.deliveryStatus != "system" && it.id !in knownIds
+        }
+        if (count > 0) MessageNotifications.show(getApplication(), count)
     }
 
     private fun syncConversationState(conversation: PersistedConversation?) {
@@ -396,6 +442,7 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
 
     private companion object {
         const val POLL_INTERVAL_MS = 2_000L
+        const val PUSH_SYNC_TICKS = 5
         const val ROLE_INVITER = "inviter"
         const val THEME_KEY = "app.theme"
     }

@@ -1,6 +1,7 @@
 import Fastify, { FastifyRequest } from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
+import type { PushSender } from './push.js';
 
 export interface Db { query(sql: string, params?: unknown[]): Promise<{ rows: any[] }> }
 
@@ -12,6 +13,8 @@ export const SCHEMA: string[] = [
    expires_at timestamptz NOT NULL, UNIQUE(recipient_id, body_hash))`,
   `CREATE TABLE IF NOT EXISTS nonces(key text, nonce text, expires_at timestamptz NOT NULL, PRIMARY KEY(key, nonce))`,
   `CREATE TABLE IF NOT EXISTS deleted_queues(recipient_id text PRIMARY KEY, recipient_key text NOT NULL, expires_at timestamptz NOT NULL)`,
+  // Added after the first release. Each queue stores one push token of its recipient device.
+  `ALTER TABLE queues ADD COLUMN IF NOT EXISTS push_token text`,
 ];
 
 const SKEW_MS = 5 * 60_000;
@@ -40,7 +43,10 @@ export async function purge(db: Db, now: number): Promise<void> {
   );
 }
 
-export async function buildApp(db: Db, opts: { now?: () => number; rateMax?: number; queueCap?: number } = {}) {
+export async function buildApp(
+  db: Db,
+  opts: { now?: () => number; rateMax?: number; queueCap?: number; pushSender?: PushSender } = {},
+) {
   const now = opts.now ?? Date.now;
   const app = Fastify({ logger: false, bodyLimit: 384 * 1024, trustProxy: '127.0.0.1' }); // no request logs, so no IPs or queue IDs
   // Limit API routes only; static PWA files served by main.ts are not rate limited.
@@ -124,7 +130,34 @@ export async function buildApp(db: Db, opts: { now?: () => number; rateMax?: num
     if (count >= (opts.queueCap ?? 500)) throw fail(429);
     await db.query('INSERT INTO messages(recipient_id,body,body_hash,expires_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',
       [rid, req.body, bodyHash, new Date(now() + MESSAGE_TTL_MS)]);
+    if (opts.pushSender) await notifyPush(opts.pushSender, rid);
     return reply.code(202).send();
+  });
+
+  async function notifyPush(pushSender: PushSender, recipientId: string): Promise<void> {
+    const row = (await db.query('SELECT push_token FROM queues WHERE recipient_id=$1', [recipientId])).rows[0];
+    const token = typeof row?.push_token === 'string' ? row.push_token : '';
+    if (!token) return;
+    // A push failure must never fail the message send. Remove tokens FCM no longer knows.
+    void pushSender(token).then(async (result) => {
+      if (result === 'invalid') {
+        await db.query('UPDATE queues SET push_token=NULL WHERE recipient_id=$1 AND push_token=$2', [recipientId, token]);
+      }
+    }).catch(() => {});
+  }
+
+  app.post<{ Params: { rid: string } }>('/queues/:rid/push', { config: rateLimitConfig }, async (req, reply) => {
+    const rid = await authorize(req, 'recipient', req.params.rid);
+    const token = Buffer.isBuffer(req.body) ? req.body.toString('utf8').trim() : '';
+    if (!/^[A-Za-z0-9:_-]{20,4096}$/.test(token)) throw fail(400);
+    await db.query('UPDATE queues SET push_token=$1 WHERE recipient_id=$2', [token, rid]);
+    return reply.code(204).send();
+  });
+
+  app.delete<{ Params: { rid: string } }>('/queues/:rid/push', { config: rateLimitConfig }, async (req, reply) => {
+    const rid = await authorize(req, 'recipient', req.params.rid);
+    await db.query('UPDATE queues SET push_token=NULL WHERE recipient_id=$1', [rid]);
+    return reply.code(204).send();
   });
 
   app.get<{ Params: { rid: string } }>('/queues/:rid/messages', { config: rateLimitConfig }, async (req) => {

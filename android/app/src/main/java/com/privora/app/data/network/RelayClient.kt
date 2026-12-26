@@ -48,6 +48,15 @@ class RelayClient(
         execute("POST", "/queues/${pathSegment(senderId)}/messages", ciphertext, signer = signer)
     }
 
+    fun registerPushToken(recipientId: String, token: String, signer: RelayRequestSigner) {
+        execute(
+            "POST",
+            "/queues/${pathSegment(recipientId)}/push",
+            token.toByteArray(Charsets.UTF_8),
+            signer = signer,
+        )
+    }
+
     fun getMessages(recipientId: String, signer: RelayRequestSigner): List<RelayMessage> {
         val response = execute("GET", "/queues/${pathSegment(recipientId)}/messages", signer = signer)
         val messageArray = JsonParser.parseString(response).asJsonObject.getAsJsonArray("messages")

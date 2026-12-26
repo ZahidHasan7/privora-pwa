@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, randomBytes, sign, KeyObject } from 'node:crypto';
+import { createVerify, generateKeyPairSync, randomBytes, sign, KeyObject } from 'node:crypto';
 import pg from 'pg';
 import { PGlite } from '@electric-sql/pglite';
 import { buildApp, purge, SCHEMA, sha256, signingInput, Db } from '../src/app.js';
+import { createFcmSender } from '../src/push.js';
 
 const pool = process.env.DATABASE_URL ? new pg.Pool({ connectionString: process.env.DATABASE_URL }) : null;
 const db: Db = pool ?? (new PGlite() as unknown as Db);
@@ -97,6 +98,84 @@ test('purged invitation queues retain an authenticated deletion tombstone', asyn
     signed('DELETE', `/queues/${s.q.recipientId}`, s.recipient.priv, Buffer.alloc(0), clock),
   );
   assert.equal(retryDelete.statusCode, 204);
+});
+
+test('push token is signed, saved and used for new messages only', async () => {
+  const pushes: string[] = [];
+  const s = await setup({
+    pushSender: async (token) => {
+      pushes.push(token);
+      return token === 'bad-token-0000000000' ? 'invalid' : 'sent';
+    },
+  });
+  await s.bind();
+  const pushUrl = `/queues/${s.q.recipientId}/push`;
+  const token = 'fcm-token:abcDEF1234567890-xyz';
+  assert.equal((await s.app.inject(signed('POST', pushUrl, s.recipient.priv, Buffer.from('short')))).statusCode, 400);
+  assert.equal((await s.app.inject(signed('POST', pushUrl, s.sender.priv, Buffer.from(token)))).statusCode, 401);
+  assert.equal((await s.app.inject(signed('POST', pushUrl, s.recipient.priv, Buffer.from(token)))).statusCode, 204);
+  await s.send('ciphertext-1');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(pushes, [token]);
+  // An exact retry must not notify again.
+  await s.send('ciphertext-1');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(pushes, [token]);
+  // Remove the token with a signed request; later messages do not notify.
+  assert.equal((await s.app.inject(signed('DELETE', pushUrl, s.recipient.priv))).statusCode, 204);
+  await s.send('ciphertext-2');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(pushes, [token]);
+  // A token FCM rejects is cleared from the queue.
+  const bad = 'bad-token-0000000000';
+  assert.equal((await s.app.inject(signed('POST', pushUrl, s.recipient.priv, Buffer.from(bad)))).statusCode, 204);
+  await s.send('ciphertext-3');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(pushes, [token, bad]);
+  const row = (await db.query('SELECT push_token FROM queues WHERE recipient_id=$1', [s.q.recipientId])).rows[0];
+  assert.equal(row.push_token, null);
+});
+
+test('FCM sender signs the token request and sends only generic notification data', async () => {
+  const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const privateKey = rsa.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const calls: { url: string; headers: Record<string, string>; body: string }[] = [];
+  const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const call = {
+      url: String(url),
+      headers: (init?.headers ?? {}) as Record<string, string>,
+      body: String(init?.body ?? ''),
+    };
+    calls.push(call);
+    if (call.url === 'https://oauth2.googleapis.com/token') {
+      return new Response(JSON.stringify({ access_token: 'access-123', expires_in: 3600 }), { status: 200 });
+    }
+    if (call.body.includes('"token":"dead-token"')) return new Response('NOT_FOUND', { status: 404 });
+    return new Response(JSON.stringify({ name: 'projects/privora-test/messages/1' }), { status: 200 });
+  }) as typeof fetch;
+  const send = createFcmSender({
+    client_email: 'svc@example.iam.gserviceaccount.com',
+    private_key: privateKey,
+    project_id: 'privora-test',
+  }, fakeFetch);
+  assert.equal(await send('device-token-1'), 'sent');
+  assert.equal(await send('device-token-2'), 'sent');
+  assert.equal(calls.filter((call) => call.url.includes('oauth2')).length, 1);
+  const fcm = calls[1];
+  assert.match(fcm.url, /projects\/privora-test\/messages:send$/);
+  assert.equal(fcm.headers.authorization, 'Bearer access-123');
+  const payload = JSON.parse(fcm.body);
+  assert.equal(payload.message.token, 'device-token-1');
+  assert.equal(payload.message.notification.title, 'PRIVORA');
+  assert.equal(payload.message.notification.body, 'You have a new encrypted message.');
+  assert.equal(payload.message.android.notification.channel_id, 'privora_messages');
+  assert.deepEqual(Object.keys(payload.message).sort(), ['android', 'notification', 'token']);
+  const assertion = new URLSearchParams(calls[0].body).get('assertion')!;
+  const [header, claims, signature] = assertion.split('.');
+  const verifier = createVerify('RSA-SHA256');
+  verifier.update(`${header}.${claims}`);
+  assert.equal(verifier.verify(rsa.publicKey, Buffer.from(signature, 'base64url')), true);
+  assert.equal(await send('dead-token'), 'invalid');
 });
 
 test('rate limit applies', async () => {

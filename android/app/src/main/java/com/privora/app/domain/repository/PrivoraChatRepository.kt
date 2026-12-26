@@ -326,6 +326,17 @@ class PrivoraChatRepository(
         }
     }
 
+    suspend fun registerPushToken(token: String) = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            val current = requireConversation()
+            RelayClient(current.relayUrl).registerPushToken(
+                recipientId = current.inbound.recipientId,
+                token = token,
+                signer = restoreInboundSigner(current.inbound),
+            )
+        }
+    }
+
     suspend fun safetyNumber(): String = withContext(Dispatchers.IO) {
         operationMutex.withLock {
             val current = requireConversation()
