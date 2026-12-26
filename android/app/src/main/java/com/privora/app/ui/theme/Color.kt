@@ -23,17 +23,18 @@ internal data class PrivoraColors(
 )
 
 // Light palette. Matches pwa/styles.css :root.
+// Based on ui-ux-pro-max "Minimalism & Swiss Style": messenger blue + online green.
 internal val LightPrivoraColors = PrivoraColors(
-    ink = Color(0xFF172522),
-    mutedInk = Color(0xFF66756F),
-    canvas = Color(0xFFF5F7F4),
+    ink = Color(0xFF0F172A),
+    mutedInk = Color(0xFF475569),
+    canvas = Color(0xFFF8FAFC),
     surface = Color(0xFFFFFFFF),
-    primary = Color(0xFF1F5147),
-    primaryPressed = Color(0xFF173F37),
-    primaryText = Color(0xFF1F5147),
+    primary = Color(0xFF2563EB),
+    primaryPressed = Color(0xFF1D4ED8),
+    primaryText = Color(0xFF2563EB),
     onPrimary = Color(0xFFFFFFFF),
-    accent = Color(0xFFD5E9DE),
-    border = Color(0xFFE1E8E2),
+    accent = Color(0xFFD1FAE5),
+    border = Color(0xFFE2E8F0),
     warningBackground = Color(0xFFFFF3D9),
     warningInk = Color(0xFF79551A),
     errorBackground = Color(0xFFFCE8E6),
@@ -42,16 +43,16 @@ internal val LightPrivoraColors = PrivoraColors(
 
 // Dark palette. Matches pwa/styles.css :root[data-theme="dark"].
 internal val DarkPrivoraColors = PrivoraColors(
-    ink = Color(0xFFE6F0EC),
-    mutedInk = Color(0xFF9BB0A8),
-    canvas = Color(0xFF0E1614),
-    surface = Color(0xFF172320),
-    primary = Color(0xFF2C7566),
-    primaryPressed = Color(0xFF245F53),
-    primaryText = Color(0xFF7FD1BC),
-    onPrimary = Color(0xFFF4FBF8),
-    accent = Color(0xFF243530),
-    border = Color(0xFF2A3B36),
+    ink = Color(0xFFE2E8F0),
+    mutedInk = Color(0xFF94A3B8),
+    canvas = Color(0xFF0F172A),
+    surface = Color(0xFF1E293B),
+    primary = Color(0xFF3B82F6),
+    primaryPressed = Color(0xFF2563EB),
+    primaryText = Color(0xFF60A5FA),
+    onPrimary = Color(0xFFFFFFFF),
+    accent = Color(0xFF134E4A),
+    border = Color(0xFF334155),
     warningBackground = Color(0xFF3A2F14),
     warningInk = Color(0xFFF0D79B),
     errorBackground = Color(0xFF3D1F1C),

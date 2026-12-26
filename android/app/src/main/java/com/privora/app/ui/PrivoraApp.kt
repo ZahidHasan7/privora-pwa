@@ -51,8 +51,12 @@ internal fun PrivoraApp(mainViewModel: MainViewModel = viewModel()) {
                 onVerify = mainViewModel::showVerification,
                 onDraftChange = mainViewModel::setDraftMessage,
                 onSend = mainViewModel::sendMessage,
+                replyToMessageId = uiState.replyToMessageId,
+                onReplyTo = mainViewModel::setReplyTo,
+                onClearReply = mainViewModel::clearReplyTo,
                 onSendVoice = mainViewModel::sendVoiceMessage,
-                onPickPicture = mainViewModel::sendPicture,
+                onPickPicture = { uri, viewOnce -> mainViewModel.sendPicture(uri, viewOnce) },
+                onOpenViewOnce = mainViewModel::openViewOnce,
                 onReact = mainViewModel::reactToMessage,
                 onEndConversation = mainViewModel::endConversation,
             )

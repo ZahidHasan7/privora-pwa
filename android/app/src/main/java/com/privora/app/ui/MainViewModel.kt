@@ -55,6 +55,7 @@ internal data class PrivoraUiState(
     val isConnected: Boolean = false,
     val draftMessage: String = "",
     val messages: List<StoredChatMessage> = emptyList(),
+    val replyToMessageId: String? = null,
     val safetyNumber: String = "",
     val themePreference: String? = null,
 )
@@ -210,35 +211,52 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun setReplyTo(messageId: String) {
+        mutableState.update { it.copy(replyToMessageId = messageId) }
+    }
+
+    fun clearReplyTo() {
+        mutableState.update { it.copy(replyToMessageId = null) }
+    }
+
     fun sendMessage() {
         val text = mutableState.value.draftMessage
         if (text.isBlank()) return
+        val replyTo = mutableState.value.replyToMessageId
         mutableState.update { it.copy(isLoading = true, statusIsError = false) }
         viewModelScope.launch {
-            runCatching { repository.sendText(text) }
+            runCatching { repository.sendText(text, replyTo) }
                 .onSuccess {
                     mutableState.update { current ->
-                        current.copy(draftMessage = "", isLoading = false, statusIsError = false)
+                        current.copy(draftMessage = "", replyToMessageId = null, isLoading = false, statusIsError = false)
                     }
                 }
                 .onFailure(::showError)
         }
     }
 
-    fun sendPicture(uri: Uri) {
+    fun sendPicture(uri: Uri, viewOnce: Boolean = false) {
         if (!mutableState.value.isConnected) return
         mutableState.update { it.copy(isLoading = true, statusIsError = false) }
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     val image = ImageCompressor.prepare(getApplication(), uri)
-                    repository.sendImage(image.dataBase64, image.mime)
+                    repository.sendImage(image.dataBase64, image.mime, viewOnce)
                 }
             }
                 .onSuccess {
                     mutableState.update { current -> current.copy(isLoading = false, statusIsError = false) }
                 }
                 .onFailure(::showError)
+        }
+    }
+
+    fun openViewOnce(messageId: String) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { repository.openViewOnce(messageId) }
+            }.onFailure(::showError)
         }
     }
 
@@ -362,6 +380,7 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
                     usesDefaultRelay = hasDefault,
                     generatedInviteCode = "",
                     messages = emptyList(),
+                    replyToMessageId = null,
                     safetyNumber = "",
                     statusMessage = "The secure conversation has ended.",
                     statusIsError = false,

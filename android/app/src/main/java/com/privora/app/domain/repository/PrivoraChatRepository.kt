@@ -124,7 +124,7 @@ class PrivoraChatRepository(
         }
     }
 
-    suspend fun sendText(text: String) = withContext(Dispatchers.IO) {
+    suspend fun sendText(text: String, replyToId: String? = null) = withContext(Dispatchers.IO) {
         operationMutex.withLock {
             val current = requireConversation()
             check(current.isConnected) { "The secure conversation is not connected yet." }
@@ -137,6 +137,7 @@ class PrivoraChatRepository(
             val payload = JsonObject().apply {
                 addProperty("text", normalizedText)
                 addProperty("id", messageId)
+                if (!replyToId.isNullOrBlank()) addProperty("replyTo", replyToId)
             }
             enqueueEncryptedPayload(
                 payload = payload,
@@ -150,6 +151,7 @@ class PrivoraChatRepository(
                         createdAtEpochMs = System.currentTimeMillis(),
                         deliveryStatus = DELIVERY_QUEUED,
                         kind = KIND_TEXT,
+                        replyToId = replyToId,
                     )
                 },
             )
@@ -157,7 +159,7 @@ class PrivoraChatRepository(
         }
     }
 
-    suspend fun sendImage(imageBase64: String, mime: String) = withContext(Dispatchers.IO) {
+    suspend fun sendImage(imageBase64: String, mime: String, viewOnce: Boolean = false) = withContext(Dispatchers.IO) {
         operationMutex.withLock {
             val current = requireConversation()
             check(current.isConnected) { "The secure conversation is not connected yet." }
@@ -173,6 +175,7 @@ class PrivoraChatRepository(
             val image = JsonObject().apply {
                 addProperty("mime", imageMime)
                 addProperty("data", imageBase64)
+                addProperty("viewOnce", viewOnce)
             }
             val messageId = UUID.randomUUID().toString()
             val payload = JsonObject().apply {
@@ -193,6 +196,7 @@ class PrivoraChatRepository(
                         kind = KIND_IMAGE,
                         imageBase64 = imageBase64,
                         imageMime = imageMime,
+                        viewOnce = viewOnce,
                     )
                 },
             )
@@ -269,6 +273,18 @@ class PrivoraChatRepository(
             val latest = requireConversation()
             persist(latest.copy(messages = applyReaction(latest.messages, targetMessageId, nextEmoji)))
             runCatching { flushOutbox() }
+        }
+    }
+
+    suspend fun openViewOnce(messageId: String) = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            val current = requireConversation()
+            val message = current.messages.firstOrNull { it.id == messageId } ?: return@withLock
+            if (message.viewOnce != true || message.imageBase64.isNullOrBlank()) return@withLock
+            val nextMessages = current.messages.map { stored ->
+                if (stored.id == messageId) stored.copy(imageBase64 = null) else stored
+            }
+            persist(current.copy(messages = nextMessages))
         }
     }
 
@@ -601,6 +617,8 @@ class PrivoraChatRepository(
                         kind = KIND_IMAGE,
                         imageBase64 = imageData,
                         imageMime = imageMime,
+                        viewOnce = image.get("viewOnce")?.takeIf { it.isJsonPrimitive }?.asBoolean,
+                        replyToId = payload.get("replyTo")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { MESSAGE_ID_PATTERN.matches(it) },
                     )),
                 )
             }
@@ -640,6 +658,7 @@ class PrivoraChatRepository(
                         audioBase64 = audioData,
                         audioMime = audioMime,
                         audioDurationSec = roundedDuration,
+                        replyToId = payload.get("replyTo")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { MESSAGE_ID_PATTERN.matches(it) },
                     )),
                 )
             }
@@ -676,6 +695,7 @@ class PrivoraChatRepository(
                         isOutgoing = false,
                         createdAtEpochMs = System.currentTimeMillis(),
                         deliveryStatus = DELIVERY_RECEIVED,
+                        replyToId = payload.get("replyTo")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { MESSAGE_ID_PATTERN.matches(it) },
                     )),
                 )
             }

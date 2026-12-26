@@ -37,7 +37,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.draw.scale
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -50,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -98,8 +102,12 @@ internal fun ConversationScreen(
     onVerify: () -> Unit,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
+    replyToMessageId: String? = null,
+    onReplyTo: (String) -> Unit = {},
+    onClearReply: () -> Unit = {},
     onSendVoice: (String, String, Double) -> Unit,
-    onPickPicture: (Uri) -> Unit,
+    onPickPicture: (Uri, Boolean) -> Unit,
+    onOpenViewOnce: (String) -> Unit,
     onReact: (String, String) -> Unit,
     onEndConversation: () -> Unit,
 ) {
@@ -140,10 +148,12 @@ internal fun ConversationScreen(
         }
     }
 
+    var pendingViewOnce by remember { mutableStateOf(false) }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             voiceError = ""
-            onPickPicture(uri)
+            onPickPicture(uri, pendingViewOnce)
+            pendingViewOnce = false
         }
     }
 
@@ -269,6 +279,7 @@ internal fun ConversationScreen(
             items(state.messages, key = StoredChatMessage::id) { message ->
                 ChatMessageBubble(
                     message = message,
+                    replyTarget = state.messages.firstOrNull { it.id == message.replyToId },
                     isPlaying = playingId == message.id,
                     playbackPositionMs = if (playingId == message.id) playbackPositionMs else 0,
                     showReactionPicker = reactingId == message.id,
@@ -276,11 +287,34 @@ internal fun ConversationScreen(
                     onToggleReactionPicker = {
                         reactingId = if (reactingId == message.id) null else message.id
                     },
+                    onReply = { onReplyTo(message.id) },
+                    onOpenViewOnce = { onOpenViewOnce(message.id) },
                     onReact = { emoji ->
                         reactingId = null
                         onReact(message.id, emoji)
                     },
                 )
+            }
+        }
+
+        if (replyToMessageId != null) {
+            val replyTarget = state.messages.firstOrNull { it.id == replyToMessageId }
+            SurfaceCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Replying to: ${replySnippet(replyTarget)}",
+                        color = MutedInk,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    CompactAction(text = "Cancel", onClick = onClearReply)
+                }
             }
         }
 
@@ -347,7 +381,13 @@ internal fun ConversationScreen(
                 )
                 CompactAction(
                     text = "Picture",
-                    onClick = { imagePicker.launch("image/*") },
+                    onClick = { pendingViewOnce = false; imagePicker.launch("image/*") },
+                    modifier = Modifier.weight(1f),
+                    enabled = state.isConnected && !state.isLoading,
+                )
+                CompactAction(
+                    text = "Pic once",
+                    onClick = { pendingViewOnce = true; imagePicker.launch("image/*") },
                     modifier = Modifier.weight(1f),
                     enabled = state.isConnected && !state.isLoading,
                 )
@@ -368,15 +408,28 @@ internal fun ConversationScreen(
     }
 }
 
+private fun replySnippet(message: StoredChatMessage?): String {
+    val text = when {
+        message == null -> "Original message not available"
+        message.kind == "image" -> "Picture"
+        message.kind == "voice" -> "Voice message"
+        else -> message.text.trim().ifEmpty { "Message" }
+    }
+    return if (text.length > 60) text.take(60) + "…" else text
+}
+
 @Composable
 private fun ChatMessageBubble(
     message: StoredChatMessage,
+    replyTarget: StoredChatMessage?,
     isPlaying: Boolean,
     playbackPositionMs: Int,
     showReactionPicker: Boolean,
     onTogglePlay: () -> Unit,
     onToggleReactionPicker: () -> Unit,
     onReact: (String) -> Unit,
+    onReply: () -> Unit,
+    onOpenViewOnce: () -> Unit,
 ) {
     val outgoing = message.isOutgoing
     val arrangement = if (outgoing) Arrangement.End else Arrangement.Start
@@ -394,27 +447,53 @@ private fun ChatMessageBubble(
                     .background(if (outgoing) Primary else Surface, RoundedCornerShape(16.dp))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
-                if (message.kind == "image") {
-                    val imageData = message.imageBase64
-                    val bitmap = remember(message.id) {
-                        imageData?.let { data ->
-                            runCatching {
-                                val bytes = CryptoPrimitives.base64Decode(data)
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                            }.getOrNull()
-                        }
-                    }
-                    if (bitmap != null) {
-                        Image(
-                            bitmap = bitmap,
-                            contentDescription = "Encrypted picture",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp)),
+                if (message.replyToId != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(textColor.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = replySnippet(replyTarget),
+                            color = textColor.copy(alpha = 0.85f),
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                }
+                if (message.kind == "image") {
+                    if (message.viewOnce == true && !message.imageBase64.isNullOrBlank()) {
+                        CompactAction(
+                            text = "View once photo · Tap to view",
+                            onClick = onOpenViewOnce,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else if (message.viewOnce == true) {
+                        Text("Photo · Opened", color = textColor, fontSize = 13.sp)
                     } else {
-                        Text("Picture could not be shown.", color = textColor, fontSize = 13.sp)
+                        val imageData = message.imageBase64
+                        val bitmap = remember(message.id) {
+                            imageData?.let { data ->
+                                runCatching {
+                                    val bytes = CryptoPrimitives.base64Decode(data)
+                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                }.getOrNull()
+                            }
+                        }
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = "Encrypted picture",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp)),
+                            )
+                        } else {
+                            Text("Picture could not be shown.", color = textColor, fontSize = 13.sp)
+                        }
                     }
                 } else if (message.kind == "voice") {
                     val duration = message.audioDurationSec ?: 0.0
@@ -474,16 +553,30 @@ private fun ChatMessageBubble(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 message.reaction?.let { emoji ->
+                    val scale = remember(message.id, emoji) { Animatable(1.3f) }
+                    LaunchedEffect(message.id, emoji) {
+                        scale.animateTo(1f, animationSpec = tween(260))
+                    }
                     OutlinedButton(
                         onClick = { onReact("") },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         shape = RoundedCornerShape(999.dp),
                         border = BorderStroke(1.dp, Border),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink),
-                        modifier = Modifier.heightIn(min = 32.dp),
+                        modifier = Modifier.heightIn(min = 32.dp).scale(scale.value),
                     ) {
                         Text(emoji, fontSize = 14.sp)
                     }
+                }
+                OutlinedButton(
+                    onClick = onReply,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, Border),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MutedInk),
+                    modifier = Modifier.heightIn(min = 32.dp),
+                ) {
+                    Text("Reply", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
                 if (!showReactionPicker) {
                     OutlinedButton(

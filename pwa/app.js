@@ -118,6 +118,8 @@ const ui = {
   recordStart: 0,
   playingId: null,
   reactPickerFor: null,
+  replyTo: null,
+  viewOncePhoto: false,
   error: '',
   notice: '',
   safetyNumber: '',
@@ -149,6 +151,15 @@ function formatMessageTime(ms) {
   const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const sameDay = date.toDateString() === new Date().toDateString();
   return sameDay ? time : `${date.toLocaleDateString()} ${time}`;
+}
+
+function replyPreviewText(id) {
+  const target = (engine.state?.messages || []).find((item) => item.id === id);
+  if (!target) return 'Original message not available';
+  if (target.kind === 'image') return 'Picture';
+  if (target.kind === 'voice') return 'Voice message';
+  const text = String(target.text || '').trim();
+  return text ? (text.length > 60 ? text.slice(0, 60) + '…' : text) : 'Message';
 }
 
 function bytesToBase64(bytes) {
@@ -236,6 +247,8 @@ async function handleImageSelected(event) {
   const file = event.target.files?.[0];
   event.target.value = '';
   if (!file || ui.sending || ui.recording) return;
+  const viewOnce = ui.viewOncePhoto === true;
+  ui.viewOncePhoto = false;
   ui.error = '';
   ui.notice = 'Preparing picture…';
   ui.sending = true;
@@ -243,7 +256,7 @@ async function handleImageSelected(event) {
   try {
     const prepared = await prepareImage(file);
     ui.notice = '';
-    await mutate(() => engine.sendImage(prepared));
+    await mutate(() => engine.sendImage({ ...prepared, viewOnce }));
   } catch (error) {
     ui.error = error?.message || 'The picture was not sent.';
     ui.notice = '';
@@ -582,8 +595,9 @@ async function handleSend() {
   ui.error = '';
   render();
   try {
-    await mutate(() => engine.sendText(ui.draft));
+    await mutate(() => engine.sendText(ui.draft, ui.replyTo));
     ui.draft = '';
+    ui.replyTo = null;
   } catch (error) {
     ui.error = error?.message || 'The message was not sent.';
   } finally {
@@ -1065,7 +1079,18 @@ function messageBubble(message) {
   const removed = Boolean(message.mediaRemoved);
   const body =
     message.kind === 'image'
-      ? removed
+      ? message.viewOnce && message.image && !message.viewed
+        ? h('button', {
+            class: 'secondary-button',
+            type: 'button',
+            text: 'View once photo · Tap to view',
+            onclick: async () => {
+              await mutate(() => engine.openViewOnce(message.id));
+            },
+          })
+        : message.viewOnce && !message.image
+        ? h('div', { class: 'message-text', text: 'Photo · Opened' })
+        : removed
         ? h('div', { class: 'message-text', text: 'Picture removed to save space.' })
         : h('img', {
             class: 'message-image',
@@ -1096,6 +1121,7 @@ function messageBubble(message) {
             h('span', { class: 'voice-label', text: 'Voice' }),
           )
       : h('div', { class: 'message-text', text: message.text });
+  const replySnippetText = replyPreviewText(message.replyTo);
   const timeLabel = formatMessageTime(message.time);
   const meta = timeLabel ? `${timeLabel} · ${message.status.toUpperCase()}` : message.status.toUpperCase();
   const pickerOpen = ui.reactPickerFor === message.id;
@@ -1111,6 +1137,9 @@ function messageBubble(message) {
           onclick: () => handleReaction(message.id, ''),
           text: message.reaction,
         })
+      : null,
+    message.reaction === '❤️' || message.reaction === '😍'
+      ? h('span', { class: 'float-heart', text: message.reaction })
       : null,
     pickerOpen
       ? h(
@@ -1136,6 +1165,16 @@ function messageBubble(message) {
           },
           text: '＋ React',
         }),
+    h('button', {
+      class: 'reaction-add',
+      type: 'button',
+      'aria-label': 'Reply to message',
+      onclick: () => {
+        ui.replyTo = message.id;
+        render();
+      },
+      text: '↩ Reply',
+    }),
   );
   return h(
     'div',
@@ -1146,6 +1185,9 @@ function messageBubble(message) {
       h(
         'div',
         { class: `message-bubble ${outgoing ? 'bubble-outgoing' : 'bubble-incoming'}` },
+        message.replyTo
+          ? h('div', { class: 'reply-quote', text: replySnippetText })
+          : null,
         body,
         h('div', { class: 'message-meta', text: meta }),
       ),
@@ -1209,6 +1251,26 @@ function conversationScreen() {
         )
       : null,
     messagesEl,
+    ui.replyTo
+      ? h(
+          'div',
+          { class: 'reply-preview' },
+          h('span', {
+            class: 'reply-preview-text',
+            text: `Replying to: ${replyPreviewText(ui.replyTo)}`,
+          }),
+          h('button', {
+            class: 'reply-preview-cancel',
+            type: 'button',
+            'aria-label': 'Cancel reply',
+            onclick: () => {
+              ui.replyTo = null;
+              render();
+            },
+            text: '×',
+          }),
+        )
+      : null,
     h(
       'div',
       { class: 'composer-row' },
@@ -1238,6 +1300,12 @@ function conversationScreen() {
         disabled: !connected || ui.sending || ui.loading || ui.recording,
       }),
       compactButton('Picture', () => document.getElementById('image-input')?.click(), {
+        disabled: !connected || ui.sending || ui.loading || ui.recording,
+      }),
+      compactButton(ui.viewOncePhoto ? 'Once: on' : 'View once', () => {
+        ui.viewOncePhoto = !ui.viewOncePhoto;
+        render();
+      }, {
         disabled: !connected || ui.sending || ui.loading || ui.recording,
       }),
       compactButton('Verify', handleVerify, { disabled: ui.loading }),

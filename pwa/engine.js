@@ -38,7 +38,7 @@ const MAX_MESSAGES = 5_000;
 export const MAX_MEDIA_BYTES = 8 * 1024 * 1024;
 export const MAX_MEDIA_ITEMS = 50;
 // The same reaction list is used by the Android client.
-export const REACTION_EMOJIS = ['👍', '😮', '😂', '😢', '🙏', '🔥'];
+export const REACTION_EMOJIS = ['👍', '❤️', '😍', '😮', '😂', '😢', '🙏', '🔥'];
 const MAX_REACTION_TARGET_LENGTH = 64;
 // A shared message id lets both devices point a reaction at the same message.
 const MESSAGE_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
@@ -321,7 +321,7 @@ export class ConversationEngine {
     });
   }
 
-  sendText(text) {
+  sendText(text, replyToId = null) {
     return this._run(async () => {
       const current = this._require();
       if (!current.isConnected) throw new Error('The secure conversation is not connected yet.');
@@ -329,18 +329,19 @@ export class ConversationEngine {
       if (!normalized) throw new Error('Enter a message first.');
       if (utf8(normalized).length > MAX_MESSAGE_BYTES) throw new Error('Messages must be 256 KB or smaller.');
       const messageId = newId();
+      const replyTo = typeof replyToId === 'string' && MESSAGE_ID_PATTERN.test(replyToId) ? replyToId : null;
       await this._enqueuePayload(
-        { text: normalized, id: messageId },
+        { text: normalized, id: messageId, ...(replyTo ? { replyTo } : {}) },
         {
           kind: 'message',
-          message: { id: messageId, text: normalized, outgoing: true, status: 'queued', time: Date.now() },
+          message: { id: messageId, text: normalized, outgoing: true, status: 'queued', time: Date.now(), ...(replyTo ? { replyTo } : {}) },
         },
       );
       await this._flushOutbox().catch(() => {});
     });
   }
 
-  sendImage({ data, mime }) {
+  sendImage({ data, mime, viewOnce = false }) {
     return this._run(async () => {
       const current = this._require();
       if (!current.isConnected) throw new Error('The secure conversation is not connected yet.');
@@ -355,9 +356,10 @@ export class ConversationEngine {
       }
       if (!bytes.length) throw new Error('The picture is empty.');
       if (bytes.length > MAX_IMAGE_BYTES) throw new Error('Pictures must be 128 KB or smaller.');
+      const isViewOnce = viewOnce === true;
       const messageId = newId();
       await this._enqueuePayload(
-        { image: { mime: imageMime, data: imageData }, id: messageId },
+        { image: { mime: imageMime, data: imageData, viewOnce: isViewOnce }, id: messageId },
         {
           kind: 'message',
           message: {
@@ -368,10 +370,27 @@ export class ConversationEngine {
             outgoing: true,
             status: 'queued',
             time: Date.now(),
+            viewOnce: isViewOnce,
           },
         },
       );
       await this._flushOutbox().catch(() => {});
+    });
+  }
+
+  // Opens a view-once picture on this device and then removes its image data.
+  openViewOnce(id) {
+    return this._run(async () => {
+      const current = this._require();
+      let changed = false;
+      const messages = current.messages.map((message) => {
+        if (message.id !== id || !message.viewOnce || !message.image) return message;
+        changed = true;
+        const { image, mime, ...rest } = message;
+        return { ...rest, mediaRemoved: true, viewed: true };
+      });
+      if (!changed) return;
+      await this._setState({ ...current, messages });
     });
   }
 
@@ -744,8 +763,10 @@ export class ConversationEngine {
               mime: imageMime,
               image: imageData,
               outgoing: false,
+              viewOnce: image.viewOnce === true,
               status: 'received',
               time: Date.now(),
+              ...(typeof payload.replyTo === 'string' && MESSAGE_ID_PATTERN.test(payload.replyTo) ? { replyTo: payload.replyTo } : {}),
             },
           ]),
         };
@@ -786,6 +807,7 @@ export class ConversationEngine {
               outgoing: false,
               status: 'received',
               time: Date.now(),
+              ...(typeof payload.replyTo === 'string' && MESSAGE_ID_PATTERN.test(payload.replyTo) ? { replyTo: payload.replyTo } : {}),
             },
           ]),
         };
@@ -817,6 +839,7 @@ export class ConversationEngine {
             outgoing: false,
             status: 'received',
             time: Date.now(),
+            ...(typeof payload.replyTo === 'string' && MESSAGE_ID_PATTERN.test(payload.replyTo) ? { replyTo: payload.replyTo } : {}),
           },
         ]),
       };
