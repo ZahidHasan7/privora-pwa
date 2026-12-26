@@ -12,3 +12,6 @@ relay/dist/
 relay/relay-data/
 chat/*.privora
 chat/*.privora.tmp
+
+# Firebase project config (local build only)
+android/app/google-services.json
