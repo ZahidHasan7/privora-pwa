@@ -32,8 +32,8 @@ android {
         buildConfigField("String", "DEFAULT_RELAY_URL", "\"$defaultRelayUrl\"")
         minSdk = 33
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.2.3"
+        versionCode = 6
+        versionName = "0.2.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Build a small APK for a phone with: gradle -PphoneApk=true :app:assembleRelease
         if (providers.gradleProperty("phoneApk").orNull == "true") {

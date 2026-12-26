@@ -3,9 +3,12 @@ package com.privora.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
@@ -38,7 +41,9 @@ internal fun CreateInviteScreen(
 ) {
     val clipboardManager = LocalClipboardManager.current
     Column(
-        modifier = Modifier.fillMaxSize().background(Canvas).verticalScroll(rememberScrollState())
+        modifier = Modifier.fillMaxSize().background(Canvas)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 22.dp, vertical = 26.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {

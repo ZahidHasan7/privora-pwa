@@ -15,11 +15,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -223,37 +225,47 @@ internal fun ConversationScreen(
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().background(Canvas).padding(horizontal = 16.dp, vertical = 14.dp).imePadding(),
+        modifier = Modifier.fillMaxSize().background(Canvas)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        BrandHeader(eyebrow = "PRIVATE CHAT", onBack = onBack)
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Conversation", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    if (state.isConnected) "End-to-end encrypted session" else "Secure pairing in progress",
-                    color = MutedInk, fontSize = 12.sp,
-                )
-            }
-            Text(if (state.isConnected) "CONNECTED" else "CONNECTING", color = PrimaryText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        }
-        if (state.statusMessage.isNotBlank()) StatusCard(state.statusMessage, state.statusIsError)
-        if (voiceError.isNotBlank()) StatusCard(voiceError, true)
-
-        if (!state.isConnected && state.messages.isEmpty()) {
-            SurfaceCard {
-                Text("Pairing securely", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "PRIVORA is completing the invitation handshake. Messages remain unavailable until both devices confirm the session.",
-                    color = MutedInk, fontSize = 13.sp, lineHeight = 20.sp,
-                )
-            }
-        }
-
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            item {
+                BrandHeader(eyebrow = "PRIVATE CHAT", onBack = onBack)
+            }
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Conversation", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (state.isConnected) "End-to-end encrypted session" else "Secure pairing in progress",
+                            color = MutedInk, fontSize = 12.sp,
+                        )
+                    }
+                    Text(if (state.isConnected) "CONNECTED" else "CONNECTING", color = PrimaryText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            if (state.statusMessage.isNotBlank()) {
+                item { StatusCard(state.statusMessage, state.statusIsError) }
+            }
+            if (voiceError.isNotBlank()) {
+                item { StatusCard(voiceError, true) }
+            }
+            if (!state.isConnected && state.messages.isEmpty()) {
+                item {
+                    SurfaceCard {
+                        Text("Pairing securely", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "PRIVORA is completing the invitation handshake. Messages remain unavailable until both devices confirm the session.",
+                            color = MutedInk, fontSize = 13.sp, lineHeight = 20.sp,
+                        )
+                    }
+                }
+            }
             items(state.messages, key = StoredChatMessage::id) { message ->
                 ChatMessageBubble(
                     message = message,
@@ -292,7 +304,7 @@ internal fun ConversationScreen(
             Button(
                 onClick = onSend,
                 enabled = state.isConnected && !state.isLoading && !isRecording && state.draftMessage.isNotBlank(),
-                modifier = Modifier.height(56.dp),
+                modifier = Modifier.heightIn(min = 56.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Primary,
@@ -300,7 +312,7 @@ internal fun ConversationScreen(
                     disabledContainerColor = com.privora.app.ui.theme.Accent,
                     disabledContentColor = MutedInk,
                 ),
-                contentPadding = PaddingValues(horizontal = 18.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
             ) {
                 Text(if (state.isLoading) "…" else "Send", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             }
@@ -468,7 +480,7 @@ private fun ChatMessageBubble(
                         shape = RoundedCornerShape(999.dp),
                         border = BorderStroke(1.dp, Border),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink),
-                        modifier = Modifier.height(32.dp),
+                        modifier = Modifier.heightIn(min = 32.dp),
                     ) {
                         Text(emoji, fontSize = 14.sp)
                     }
@@ -480,7 +492,7 @@ private fun ChatMessageBubble(
                         shape = RoundedCornerShape(999.dp),
                         border = BorderStroke(1.dp, Border),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MutedInk),
-                        modifier = Modifier.height(32.dp),
+                        modifier = Modifier.heightIn(min = 32.dp),
                     ) {
                         Text("＋ React", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -499,7 +511,7 @@ private fun ChatMessageBubble(
                             shape = RoundedCornerShape(999.dp),
                             border = BorderStroke(1.dp, if (message.reaction == emoji) Primary else Border),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink),
-                            modifier = Modifier.weight(1f).height(38.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 38.dp),
                         ) {
                             Text(emoji, fontSize = 16.sp)
                         }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.privora.app.ui.theme.Accent
@@ -64,11 +66,17 @@ internal fun BrandHeader(
             ) {
                 Text("P", color = OnPrimary, fontWeight = FontWeight.Bold, fontSize = 20.sp)
             }
-            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                Text("PRIVORA", color = Ink, fontWeight = FontWeight.Bold, letterSpacing = 2.sp, fontSize = 16.sp)
-                Text(eyebrow, color = MutedInk, fontSize = 9.sp, letterSpacing = 1.5.sp)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                Text("PRIVORA", color = Ink, fontWeight = FontWeight.Bold, letterSpacing = 2.sp, fontSize = 16.sp, maxLines = 1)
+                Text(
+                    eyebrow,
+                    color = MutedInk,
+                    fontSize = 9.sp,
+                    letterSpacing = 1.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Spacer(Modifier.weight(1f))
             OutlinedButton(
                 onClick = toggleTheme,
                 contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
@@ -99,7 +107,7 @@ internal fun PrimaryAction(text: String, onClick: () -> Unit, enabled: Boolean =
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth().height(54.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
         shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = Primary,
@@ -117,7 +125,7 @@ internal fun SecondaryAction(text: String, onClick: () -> Unit, enabled: Boolean
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth().height(54.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
         shape = RoundedCornerShape(16.dp),
     ) {
         Text(text, color = PrimaryText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
@@ -134,7 +142,7 @@ internal fun CompactAction(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(44.dp),
+        modifier = modifier.heightIn(min = 44.dp),
         shape = RoundedCornerShape(12.dp),
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
     ) {
