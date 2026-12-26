@@ -120,6 +120,7 @@ const ui = {
   reactPickerFor: null,
   replyTo: null,
   viewOncePhoto: false,
+  openedViewOnce: null,
   error: '',
   notice: '',
   safetyNumber: '',
@@ -246,7 +247,13 @@ async function prepareImage(file) {
 async function handleImageSelected(event) {
   const file = event.target.files?.[0];
   event.target.value = '';
-  if (!file || ui.sending || ui.recording) return;
+  if (!file || ui.sending || ui.recording) {
+    if (!file && ui.viewOncePhoto) {
+      ui.viewOncePhoto = false;
+      render();
+    }
+    return;
+  }
   const viewOnce = ui.viewOncePhoto === true;
   ui.viewOncePhoto = false;
   ui.error = '';
@@ -1077,19 +1084,46 @@ function messageBubble(message) {
   }
   const outgoing = Boolean(message.outgoing);
   const removed = Boolean(message.mediaRemoved);
+  const viewOnceOpen = ui.openedViewOnce === message.id;
   const body =
     message.kind === 'image'
-      ? message.viewOnce && message.image && !message.viewed
-        ? h('button', {
-            class: 'secondary-button',
-            type: 'button',
-            text: 'View once photo · Tap to view',
-            onclick: async () => {
-              await mutate(() => engine.openViewOnce(message.id));
-            },
-          })
-        : message.viewOnce && !message.image
-        ? h('div', { class: 'message-text', text: 'Photo · Opened' })
+      ? message.viewOnce
+        ? outgoing
+          ? h('div', { class: 'message-text', text: 'View once photo · Sent' })
+          : message.image && !message.viewed
+          ? viewOnceOpen
+            ? h(
+                'div',
+                { class: 'view-once' },
+                h('img', {
+                  class: 'message-image',
+                  src: `data:${message.mime};base64,${message.image}`,
+                  alt: 'View once photo',
+                }),
+                h('button', {
+                  class: 'secondary-button view-once-button',
+                  type: 'button',
+                  text: 'Close photo',
+                  onclick: async () => {
+                    ui.openedViewOnce = null;
+                    await mutate(() => engine.openViewOnce(message.id));
+                    render();
+                  },
+                }),
+              )
+            : h('button', {
+                class: 'secondary-button view-once-button',
+                type: 'button',
+                text: 'View once photo · Tap to view',
+                onclick: () => {
+                  ui.openedViewOnce = message.id;
+                  render();
+                },
+              })
+          : h('div', {
+              class: 'message-text',
+              text: message.viewed ? 'Photo · Opened' : 'View once photo · Not available',
+            })
         : removed
         ? h('div', { class: 'message-text', text: 'Picture removed to save space.' })
         : h('img', {
@@ -1448,6 +1482,12 @@ function ensureImageInput() {
   input.setAttribute('aria-hidden', 'true');
   input.tabIndex = -1;
   input.addEventListener('change', handleImageSelected);
+  input.addEventListener('cancel', () => {
+    if (ui.viewOncePhoto) {
+      ui.viewOncePhoto = false;
+      render();
+    }
+  });
   document.body.append(input);
 }
 

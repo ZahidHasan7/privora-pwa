@@ -280,9 +280,9 @@ class PrivoraChatRepository(
         operationMutex.withLock {
             val current = requireConversation()
             val message = current.messages.firstOrNull { it.id == messageId } ?: return@withLock
-            if (message.viewOnce != true || message.imageBase64.isNullOrBlank()) return@withLock
+            if (message.isOutgoing || message.viewOnce != true || message.imageBase64.isNullOrBlank()) return@withLock
             val nextMessages = current.messages.map { stored ->
-                if (stored.id == messageId) stored.copy(imageBase64 = null) else stored
+                if (stored.id == messageId) stored.copy(imageBase64 = null, viewed = true) else stored
             }
             persist(current.copy(messages = nextMessages))
         }

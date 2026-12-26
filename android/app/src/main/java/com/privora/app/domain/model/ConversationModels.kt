@@ -50,6 +50,7 @@ data class StoredChatMessage(
     val imageBase64: String? = null,
     val imageMime: String? = null,
     val viewOnce: Boolean? = null,
+    val viewed: Boolean? = null,
     val reaction: String? = null,
     val replyToId: String? = null,
 )

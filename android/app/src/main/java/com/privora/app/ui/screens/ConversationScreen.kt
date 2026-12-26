@@ -120,6 +120,7 @@ internal fun ConversationScreen(
     var playbackPositionMs by remember { mutableStateOf(0) }
     var voiceError by remember { mutableStateOf("") }
     var reactingId by remember { mutableStateOf<String?>(null) }
+    var openedViewOnceId by remember { mutableStateOf<String?>(null) }
 
     val finishRecording: () -> Unit = {
         val recording = recorder.stop()
@@ -153,8 +154,8 @@ internal fun ConversationScreen(
         if (uri != null) {
             voiceError = ""
             onPickPicture(uri, pendingViewOnce)
-            pendingViewOnce = false
         }
+        pendingViewOnce = false
     }
 
     val startRecording: () -> Unit = {
@@ -288,7 +289,12 @@ internal fun ConversationScreen(
                         reactingId = if (reactingId == message.id) null else message.id
                     },
                     onReply = { onReplyTo(message.id) },
-                    onOpenViewOnce = { onOpenViewOnce(message.id) },
+                    viewOnceOpen = openedViewOnceId == message.id,
+                    onShowViewOnce = { openedViewOnceId = message.id },
+                    onCloseViewOnce = {
+                        openedViewOnceId = null
+                        onOpenViewOnce(message.id)
+                    },
                     onReact = { emoji ->
                         reactingId = null
                         onReact(message.id, emoji)
@@ -429,7 +435,9 @@ private fun ChatMessageBubble(
     onToggleReactionPicker: () -> Unit,
     onReact: (String) -> Unit,
     onReply: () -> Unit,
-    onOpenViewOnce: () -> Unit,
+    viewOnceOpen: Boolean,
+    onShowViewOnce: () -> Unit,
+    onCloseViewOnce: () -> Unit,
 ) {
     val outgoing = message.isOutgoing
     val arrangement = if (outgoing) Arrangement.End else Arrangement.Start
@@ -464,14 +472,42 @@ private fun ChatMessageBubble(
                     }
                 }
                 if (message.kind == "image") {
-                    if (message.viewOnce == true && !message.imageBase64.isNullOrBlank()) {
-                        CompactAction(
-                            text = "View once photo · Tap to view",
-                            onClick = onOpenViewOnce,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else if (message.viewOnce == true) {
-                        Text("Photo · Opened", color = textColor, fontSize = 13.sp)
+                    if (message.viewOnce == true) {
+                        when {
+                            outgoing -> Text("View once photo · Sent", color = textColor, fontSize = 13.sp)
+                            message.viewed == true -> Text("Photo · Opened", color = textColor, fontSize = 13.sp)
+                            message.imageBase64.isNullOrBlank() -> Text("View once photo · Not available", color = textColor, fontSize = 13.sp)
+                            viewOnceOpen -> {
+                                val imageData = message.imageBase64
+                                val bitmap = remember(message.id) {
+                                    runCatching {
+                                        val bytes = CryptoPrimitives.base64Decode(imageData)
+                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                    }.getOrNull()
+                                }
+                                if (bitmap != null) {
+                                    Image(
+                                        bitmap = bitmap,
+                                        contentDescription = "View once photo",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp)),
+                                    )
+                                } else {
+                                    Text("Picture could not be shown.", color = textColor, fontSize = 13.sp)
+                                }
+                                CompactAction(
+                                    text = "Close photo",
+                                    onClick = onCloseViewOnce,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                            }
+                            else -> CompactAction(
+                                text = "View once photo · Tap to view",
+                                onClick = onShowViewOnce,
+                            )
+                        }
                     } else {
                         val imageData = message.imageBase64
                         val bitmap = remember(message.id) {

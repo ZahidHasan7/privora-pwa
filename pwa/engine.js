@@ -384,7 +384,7 @@ export class ConversationEngine {
       const current = this._require();
       let changed = false;
       const messages = current.messages.map((message) => {
-        if (message.id !== id || !message.viewOnce || !message.image) return message;
+        if (message.id !== id || !message.viewOnce || !message.image || message.outgoing) return message;
         changed = true;
         const { image, mime, ...rest } = message;
         return { ...rest, mediaRemoved: true, viewed: true };
