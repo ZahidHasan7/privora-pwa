@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.draw.clip
@@ -114,6 +115,7 @@ internal fun ConversationScreen(
     val context = LocalContext.current
     val recorder = remember { VoiceRecorder(context) }
     val player = remember { VoicePlayer(context) }
+    val listState = rememberLazyListState()
     var isRecording by remember { mutableStateOf(false) }
     var recordElapsedMs by remember { mutableLongStateOf(0L) }
     var playingId by remember { mutableStateOf<String?>(null) }
@@ -228,6 +230,17 @@ internal fun ConversationScreen(
         if (!state.isConnected && isRecording) cancelRecording()
     }
 
+    // Keep the newest message on screen.
+    val leadingItems = 2 +
+        (if (state.statusMessage.isNotBlank()) 1 else 0) +
+        (if (voiceError.isNotBlank()) 1 else 0) +
+        (if (!state.isConnected && state.messages.isEmpty()) 1 else 0)
+    LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.id) {
+        if (state.messages.isNotEmpty()) {
+            listState.animateScrollToItem(leadingItems + state.messages.size - 1)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             recorder.cancel()
@@ -242,6 +255,7 @@ internal fun ConversationScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

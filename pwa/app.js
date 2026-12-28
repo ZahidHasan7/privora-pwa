@@ -1316,13 +1316,16 @@ function conversationScreen() {
       h('textarea', {
         id: 'draft-input',
         class: 'text-field draft-field',
-        rows: '2',
+        rows: '1',
         placeholder: connected ? 'Write an encrypted message' : 'Available after secure pairing',
         value: ui.draft,
         disabled: !connected || ui.sending || ui.recording,
         'aria-label': 'Encrypted message',
         oninput: (event) => {
-          ui.draft = event.target.value;
+          const field = event.target;
+          ui.draft = field.value;
+          field.style.height = 'auto';
+          field.style.height = `${Math.min(field.scrollHeight, 110)}px`;
           const button = document.getElementById('send-button');
           if (button) button.disabled = !connected || ui.sending || !ui.draft.trim();
         },
@@ -1457,11 +1460,16 @@ function render() {
   const activeId = active && active.id ? active.id : null;
   const selectionStart = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
   const selectionEnd = active && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
+  const previousMessages = document.getElementById('messages');
+  const wasAtBottom = !previousMessages || isNearBottom(previousMessages);
   const root = document.getElementById('app');
   root.replaceChildren(buildScreen());
   syncVoiceUI();
   const messages = document.getElementById('messages');
-  if (messages) messages.scrollTop = messages.scrollHeight;
+  if (messages) {
+    if (wasAtBottom) messages.scrollTop = messages.scrollHeight;
+    watchMessages(messages);
+  }
   if (activeId) {
     const element = document.getElementById(activeId);
     if (element) {
@@ -1475,6 +1483,22 @@ function render() {
       }
     }
   }
+}
+
+let messagesObserver = null;
+
+function isNearBottom(messages) {
+  return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
+}
+
+function watchMessages(messages) {
+  if (messagesObserver) messagesObserver.disconnect();
+  if (typeof ResizeObserver !== 'function') return;
+  messagesObserver = new ResizeObserver(() => {
+    if (isNearBottom(messages)) messages.scrollTop = messages.scrollHeight;
+  });
+  messagesObserver.observe(messages);
+  Array.from(messages.children).forEach((child) => messagesObserver.observe(child));
 }
 
 function ensureImageInput() {
