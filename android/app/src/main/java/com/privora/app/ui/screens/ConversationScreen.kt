@@ -3,7 +3,6 @@ package com.privora.app.ui.screens
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -67,6 +66,7 @@ import com.privora.app.ui.components.BrandHeader
 import com.privora.app.ui.components.CompactAction
 import com.privora.app.ui.components.StatusCard
 import com.privora.app.ui.components.SurfaceCard
+import com.privora.app.ui.media.ImageCompressor
 import com.privora.app.ui.theme.Border
 import com.privora.app.ui.theme.Canvas
 import com.privora.app.ui.theme.ErrorInk
@@ -482,7 +482,7 @@ private fun ChatMessageBubble(
                                 val bitmap = remember(message.id) {
                                     runCatching {
                                         val bytes = CryptoPrimitives.base64Decode(imageData)
-                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                        ImageCompressor.decodeOriented(bytes)?.asImageBitmap()
                                     }.getOrNull()
                                 }
                                 if (bitmap != null) {
@@ -514,7 +514,7 @@ private fun ChatMessageBubble(
                             imageData?.let { data ->
                                 runCatching {
                                     val bytes = CryptoPrimitives.base64Decode(data)
-                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                    ImageCompressor.decodeOriented(bytes)?.asImageBitmap()
                                 }.getOrNull()
                             }
                         }

@@ -182,9 +182,14 @@ function base64ToBlob(data, mime) {
 async function decodeImage(file) {
   if (typeof createImageBitmap === 'function') {
     try {
-      return await createImageBitmap(file);
+      // Apply the camera angle now, because JPEG re-encoding drops the metadata.
+      return await createImageBitmap(file, { imageOrientation: 'from-image' });
     } catch {
-      // Fall back to an image element.
+      try {
+        return await createImageBitmap(file);
+      } catch {
+        // Fall back to an image element.
+      }
     }
   }
   const url = URL.createObjectURL(file);
