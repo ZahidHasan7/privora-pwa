@@ -65,6 +65,11 @@ internal fun PrivoraApp(mainViewModel: MainViewModel = viewModel()) {
                 onOpenViewOnce = mainViewModel::openViewOnce,
                 onReact = mainViewModel::reactToMessage,
                 onEndConversation = mainViewModel::endConversation,
+                onTogglePush = mainViewModel::togglePushNotifications,
+                onConfirmPush = mainViewModel::confirmPushEnabled,
+                onDismissPushConsent = mainViewModel::dismissPushConsent,
+                onToggleGif = mainViewModel::toggleGifSearch,
+                onDismissGifConsent = mainViewModel::dismissGifConsent,
             )
             AppScreen.VERIFY -> VerificationScreen(
                 state = uiState,

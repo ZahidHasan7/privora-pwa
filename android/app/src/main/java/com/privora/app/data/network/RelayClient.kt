@@ -11,7 +11,6 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.net.URI
 import java.io.IOException
-import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
 class RelayClient(
@@ -83,9 +82,9 @@ class RelayClient(
         val request = Request.Builder().url("$baseUrl/gifs/search?q=${pathSegment(query)}").get().build()
         try {
             httpClient.newCall(request).execute().use { response ->
-                if (response.code == 503) throw RelayException("GIF search is not set up on the relay yet. Relay: $baseUrl")
+                if (response.code == 503) throw RelayException("GIF search is not set up on the relay yet.")
                 if (response.code == 504) throw RelayException("GIF search timed out. Try again.")
-                if (!response.isSuccessful) throw RelayException("GIF search is not available right now. HTTP ${response.code}. Relay: $baseUrl")
+                if (!response.isSuccessful) throw RelayException("GIF search is not available right now (${response.code}).")
                 val gifs = JsonParser.parseString(response.body?.string().orEmpty()).asJsonObject.getAsJsonArray("gifs")
                 return gifs.mapNotNull { element ->
                     runCatching {
@@ -100,24 +99,24 @@ class RelayClient(
                 }
             }
         } catch (error: IOException) {
-            throw RelayException("Could not reach the relay at $baseUrl.")
+            throw RelayException("Could not reach the relay.")
         }
     }
 
     fun fetchGif(path: String): ByteArray {
-        require(path.startsWith("/gifs/")) { "Invalid GIF address." }
+        require(path.startsWith("/gifs/") && !path.contains("..")) { "Invalid GIF address." }
         val request = Request.Builder().url(baseUrl + path).get().build()
         try {
             httpClient.newCall(request).execute().use { response ->
                 if (response.code == 413) throw RelayException("This GIF is too large to send.")
                 if (response.code == 504) throw RelayException("Loading the GIF timed out. Try again.")
-                if (!response.isSuccessful) throw RelayException("Could not load the GIF. HTTP ${response.code}. Relay: $baseUrl")
+                if (!response.isSuccessful) throw RelayException("Could not load the GIF (${response.code}).")
                 val bytes = response.body?.bytes() ?: ByteArray(0)
                 if (bytes.isEmpty()) throw RelayException("Could not load the GIF.")
                 return bytes
             }
         } catch (error: IOException) {
-            throw RelayException("Could not reach the relay at $baseUrl.")
+            throw RelayException("Could not reach the relay.")
         }
     }
 
@@ -163,7 +162,7 @@ class RelayClient(
     }
 
     private fun randomNonce(): String = ByteArray(NONCE_BYTES)
-        .also(SecureRandom()::nextBytes)
+        .also(secureRandom::nextBytes)
         .joinToString("") { byte -> "%02x".format(byte) }
 
     private fun pathSegment(value: String): String =
@@ -185,6 +184,7 @@ class RelayClient(
         private const val NONCE_BYTES = 16
         private const val JSON_MEDIA_TYPE = "application/json"
         private const val BINARY_MEDIA_TYPE = "application/octet-stream"
+        private val secureRandom = java.security.SecureRandom()
 
         private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .followRedirects(false)

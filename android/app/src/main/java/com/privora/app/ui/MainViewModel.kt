@@ -59,6 +59,10 @@ internal data class PrivoraUiState(
     val replyToMessageId: String? = null,
     val safetyNumber: String = "",
     val themePreference: String? = null,
+    val pushEnabled: Boolean = false,
+    val pushConsentPending: Boolean = false,
+    val gifEnabled: Boolean = false,
+    val gifConsentPending: Boolean = false,
     val gifOpen: Boolean = false,
     val gifQuery: String = "",
     val gifResults: List<GifResult> = emptyList(),
@@ -83,7 +87,11 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
     private val defaultRelayUrl: String = BuildConfig.DEFAULT_RELAY_URL.trim()
 
     private val mutableState = MutableStateFlow(
-        initialUiState(repository.restore()).copy(themePreference = storedThemePreference()),
+        initialUiState(repository.restore()).copy(
+            themePreference = storedThemePreference(),
+            pushEnabled = keyValueStore.getString(PUSH_ENABLED_KEY) == "true",
+            gifEnabled = keyValueStore.getString(GIF_ENABLED_KEY) == "true",
+        ),
     )
     val state: StateFlow<PrivoraUiState> = mutableState.asStateFlow()
     private var pollingJob: Job? = null
@@ -138,6 +146,40 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
 
     private fun storedThemePreference(): String? =
         keyValueStore.getString(THEME_KEY)?.takeIf { it == THEME_DARK || it == THEME_LIGHT }
+
+    fun togglePushNotifications() {
+        if (mutableState.value.pushEnabled) {
+            runCatching { keyValueStore.putString(PUSH_ENABLED_KEY, "false") }
+            mutableState.update { it.copy(pushEnabled = false, pushConsentPending = false) }
+        } else {
+            mutableState.update { it.copy(pushConsentPending = true) }
+        }
+    }
+
+    fun confirmPushEnabled() {
+        runCatching { keyValueStore.putString(PUSH_ENABLED_KEY, "true") }
+        mutableState.update { it.copy(pushEnabled = true, pushConsentPending = false) }
+        lastPushQueueId = null
+        viewModelScope.launch { runCatching { syncPushRegistration() } }
+    }
+
+    fun dismissPushConsent() {
+        mutableState.update { it.copy(pushConsentPending = false) }
+    }
+
+    fun toggleGifSearch() {
+        val enabled = !mutableState.value.gifEnabled
+        runCatching { keyValueStore.putString(GIF_ENABLED_KEY, if (enabled) "true" else "false") }
+        mutableState.update { it.copy(gifEnabled = enabled, gifConsentPending = false) }
+    }
+
+    fun showGifConsent() {
+        mutableState.update { it.copy(gifConsentPending = true) }
+    }
+
+    fun dismissGifConsent() {
+        mutableState.update { it.copy(gifConsentPending = false) }
+    }
 
     fun navigate(screen: AppScreen) {
         mutableState.update { current -> current.copy(screen = screen, statusIsError = false) }
@@ -263,6 +305,10 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
     private fun flushAfterSend() = viewModelScope.launch { runCatching { repository.flushPending() } }
 
     fun openGifs() {
+        if (!mutableState.value.gifEnabled) {
+            showGifConsent()
+            return
+        }
         mutableState.update { it.copy(gifOpen = true, gifError = "") }
     }
 
@@ -380,9 +426,9 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
                 .onSuccess {
                     pollingJob?.cancel()
                     pollingJob = null
-                    val themePreference = mutableState.value.themePreference
+                    val current = mutableState.value
                     mutableState.value = freshState("Conversation ended. Device identity keys remain stored locally.")
-                        .copy(themePreference = themePreference)
+                        .copy(themePreference = current.themePreference, pushEnabled = current.pushEnabled, gifEnabled = current.gifEnabled)
                 }
                 .onFailure(::showError)
         }
@@ -412,8 +458,8 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    // Sends this device's FCM token to the relay once per queue. Retried while active.
     private suspend fun syncPushRegistration() {
+        if (!mutableState.value.pushEnabled) return
         val conversation = repository.restore() ?: return
         val app = getApplication<Application>()
         val recipientId = conversation.inbound.recipientId
@@ -537,5 +583,7 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         const val PUSH_SYNC_TICKS = 5
         const val ROLE_INVITER = "inviter"
         const val THEME_KEY = "app.theme"
+        const val PUSH_ENABLED_KEY = "app.push.enabled"
+        const val GIF_ENABLED_KEY = "app.gif.enabled"
     }
 }

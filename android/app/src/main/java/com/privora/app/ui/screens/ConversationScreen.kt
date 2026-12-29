@@ -136,6 +136,11 @@ internal fun ConversationScreen(
     onOpenViewOnce: (String) -> Unit,
     onReact: (String, String) -> Unit,
     onEndConversation: () -> Unit,
+    onTogglePush: () -> Unit = {},
+    onConfirmPush: () -> Unit = {},
+    onDismissPushConsent: () -> Unit = {},
+    onToggleGif: () -> Unit = {},
+    onDismissGifConsent: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val recorder = remember { VoiceRecorder(context) }
@@ -445,11 +450,36 @@ internal fun ConversationScreen(
                 )
             }
         }
-        CompactAction(
-            text = "End conversation",
-            onClick = onEndConversation,
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            enabled = !state.isLoading,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CompactAction(
+                text = if (state.pushEnabled) "Push: ON" else "Push: OFF",
+                onClick = onTogglePush,
+                modifier = Modifier.weight(1f),
+            )
+            CompactAction(
+                text = "End conversation",
+                onClick = onEndConversation,
+                modifier = Modifier.weight(1f),
+                enabled = !state.isLoading,
+            )
+        }
+    }
+
+    if (state.pushConsentPending) {
+        PushConsentDialog(onAccept = onConfirmPush, onDecline = onDismissPushConsent)
+    }
+
+    if (state.gifConsentPending) {
+        GifConsentDialog(
+            onAccept = {
+                onToggleGif()
+                onOpenGifs()
+            },
+            onDecline = onDismissGifConsent,
         )
     }
 
@@ -511,6 +541,78 @@ internal fun ConversationScreen(
 }
 
 @Composable
+private fun PushConsentDialog(onAccept: () -> Unit, onDecline: () -> Unit) {
+    Dialog(onDismissRequest = onDecline) {
+        Surface(shape = RoundedCornerShape(20.dp), color = Surface) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Push notification privacy notice", color = Ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(
+                    "Enabling push notifications sends your device's Firebase Cloud Messaging token to the relay server. This token is a persistent device identifier that the relay operator can use to track this device across conversations.",
+                    color = MutedInk, fontSize = 13.sp, lineHeight = 20.sp,
+                )
+                Text(
+                    "Google's FCM infrastructure will also know that this device uses PRIVORA. Message content is never included in push notifications.",
+                    color = MutedInk, fontSize = 13.sp, lineHeight = 20.sp,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CompactAction(text = "Decline", onClick = onDecline, modifier = Modifier.weight(1f))
+                    Button(
+                        onClick = onAccept,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Primary, contentColor = OnPrimary),
+                    ) {
+                        Text("Accept risk", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GifConsentDialog(onAccept: () -> Unit, onDecline: () -> Unit) {
+    Dialog(onDismissRequest = onDecline) {
+        Surface(shape = RoundedCornerShape(20.dp), color = Surface) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("GIF search privacy notice", color = Ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(
+                    "GIF search sends your search terms in plaintext to the relay server, which forwards them to an external GIF provider. The relay operator and the provider can see what you search for.",
+                    color = MutedInk, fontSize = 13.sp, lineHeight = 20.sp,
+                )
+                Text(
+                    "Search terms like \"birthday\" or \"sorry\" can reveal conversation context. Only enable this if you trust the relay operator with this metadata.",
+                    color = MutedInk, fontSize = 13.sp, lineHeight = 20.sp,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CompactAction(text = "Decline", onClick = onDecline, modifier = Modifier.weight(1f))
+                    Button(
+                        onClick = onAccept,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Primary, contentColor = OnPrimary),
+                    ) {
+                        Text("Accept risk", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun GifPickerDialog(
     state: PrivoraUiState,
     onClose: () -> Unit,
@@ -533,6 +635,11 @@ private fun GifPickerDialog(
                     Text("GIFs from GIPHY", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.weight(1f))
                     CompactAction(text = "Close", onClick = onClose)
                 }
+                Text(
+                    "Search terms are sent to the relay and GIF provider in plaintext.",
+                    color = ErrorInk,
+                    fontSize = 10.sp,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
