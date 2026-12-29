@@ -3,8 +3,10 @@ package com.privora.app.domain.repository
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.privora.app.data.crypto.CryptoPrimitives
 import com.privora.app.data.crypto.InviteCodec
 import com.privora.app.data.crypto.RelayRequestSigner
+import com.privora.app.data.network.GifResult
 import com.privora.app.data.network.RelayClient
 import com.privora.app.data.storage.EncryptedKeyValueStore
 import com.privora.app.data.storage.PersistentSignalProtocolStore
@@ -119,7 +121,6 @@ class PrivoraChatRepository(
             )
             persist(next)
             completePendingBind()
-            runCatching { flushOutbox() }
             "Connected to invitation relay. Waiting for the other device to finish pairing."
         }
     }
@@ -155,8 +156,21 @@ class PrivoraChatRepository(
                     )
                 },
             )
-            runCatching { flushOutbox() }
         }
+    }
+
+    suspend fun searchGifs(query: String): List<GifResult> = withContext(Dispatchers.IO) {
+        RelayClient(requireConversation().relayUrl).searchGifs(query)
+    }
+
+    suspend fun fetchGif(path: String): ByteArray = withContext(Dispatchers.IO) {
+        RelayClient(requireConversation().relayUrl).fetchGif(path)
+    }
+
+    suspend fun sendGif(gifPath: String) {
+        val bytes = fetchGif(gifPath)
+        require(bytes.size <= MAX_IMAGE_BYTES) { "This GIF is too large to send." }
+        sendImage(CryptoPrimitives.base64Encode(bytes), "image/gif")
     }
 
     suspend fun sendImage(imageBase64: String, mime: String, viewOnce: Boolean = false) = withContext(Dispatchers.IO) {
@@ -200,7 +214,6 @@ class PrivoraChatRepository(
                     )
                 },
             )
-            runCatching { flushOutbox() }
         }
     }
 
@@ -249,7 +262,6 @@ class PrivoraChatRepository(
                     )
                 },
             )
-            runCatching { flushOutbox() }
         }
     }
 
@@ -272,7 +284,6 @@ class PrivoraChatRepository(
             enqueueEncryptedPayload(payload = payload, packetKind = "message")
             val latest = requireConversation()
             persist(latest.copy(messages = applyReaction(latest.messages, targetMessageId, nextEmoji)))
-            runCatching { flushOutbox() }
         }
     }
 
@@ -286,6 +297,10 @@ class PrivoraChatRepository(
             }
             persist(current.copy(messages = nextMessages))
         }
+    }
+
+    suspend fun flushPending() = withContext(Dispatchers.IO) {
+        operationMutex.withLock { flushOutbox() }
     }
 
     suspend fun pollOnce() = withContext(Dispatchers.IO) {
@@ -336,6 +351,27 @@ class PrivoraChatRepository(
             if (mutableConversation.value?.closeReceived == true) {
                 closeConversationAfterRemoteRequest()
                 return@withLock
+            }
+            // Tell the other device which of its messages have been seen on this device.
+            val afterIncoming = requireConversation()
+            val alreadySent = (afterIncoming.seenSentIds ?: emptyList()).toSet()
+            val seenIds = afterIncoming.messages
+                .filter { !it.isOutgoing && it.deliveryStatus != DELIVERY_SYSTEM && !alreadySent.contains(it.id) }
+                .map { it.id }
+                .distinct()
+            if (seenIds.isNotEmpty() && afterIncoming.outgoing != null) {
+                runCatching {
+                    val seenPayload = JsonObject().apply {
+                        add("seen", JsonObject().apply {
+                            add("ids", com.google.gson.JsonArray().apply {
+                                seenIds.forEach { add(it) }
+                            })
+                        })
+                    }
+                    enqueueEncryptedPayload(payload = seenPayload, packetKind = "seen")
+                    val latest = requireConversation()
+                    persist(latest.copy(seenSentIds = ((latest.seenSentIds ?: emptyList()) + seenIds).takeLast(512)))
+                }
             }
             completePendingBind()
             flushOutbox()
@@ -684,6 +720,21 @@ class PrivoraChatRepository(
             return current.copy(handledRelayMessageIds = handledIds)
         }
 
+        if (payload.has("seen") && payload.get("seen").isJsonObject) {
+            val seen = payload.getAsJsonObject("seen")
+            val ids = seen.get("ids")?.takeIf { it.isJsonArray }?.asJsonArray
+                ?.mapNotNull { element -> element.takeIf { it.isJsonPrimitive }?.asString }
+                ?.filter { MESSAGE_ID_PATTERN.matches(it) }
+                .orEmpty()
+            if (ids.isNotEmpty()) {
+                return current.copy(
+                    handledRelayMessageIds = handledIds,
+                    messages = applySeen(current.messages, ids),
+                )
+            }
+            return current.copy(handledRelayMessageIds = handledIds)
+        }
+
         if (payload.has("text") && payload.get("text").isJsonPrimitive) {
             val text = payload.get("text").asString
             if (text.isNotBlank()) {
@@ -723,6 +774,28 @@ class PrivoraChatRepository(
             } else {
                 changed = true
                 message.copy(reaction = emoji.ifEmpty { null })
+            }
+        }
+        return if (changed) next else messages
+    }
+
+    // Marks this device's outgoing messages as seen when the other device reports them.
+    private fun applySeen(
+        messages: List<StoredChatMessage>,
+        ids: List<String>,
+    ): List<StoredChatMessage> {
+        val seenIds = ids.toSet()
+        var changed = false
+        val next = messages.map { message ->
+            if (!message.isOutgoing || message.deliveryStatus == DELIVERY_SYSTEM || !seenIds.contains(message.id)) {
+                message
+            } else {
+                if (message.deliveryStatus == DELIVERY_SEEN) {
+                    message
+                } else {
+                    changed = true
+                    message.copy(deliveryStatus = DELIVERY_SEEN)
+                }
             }
         }
         return if (changed) next else messages
@@ -815,6 +888,7 @@ class PrivoraChatRepository(
         private const val DELIVERY_QUEUED = "queued"
         private const val DELIVERY_SENT = "sent"
         private const val DELIVERY_RECEIVED = "received"
+        private const val DELIVERY_SEEN = "seen"
         private const val DELIVERY_SYSTEM = "system"
     }
 }

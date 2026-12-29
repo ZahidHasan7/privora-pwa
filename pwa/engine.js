@@ -111,6 +111,19 @@ function applyReaction(messages, targetId, emoji) {
   return changed ? next : messages;
 }
 
+// Marks the sender's messages as seen when the other device reports them.
+function applySeen(messages, ids) {
+  const seenIds = new Set(ids);
+  let changed = false;
+  const next = messages.map((message) => {
+    if (!message.outgoing || message.status === 'system' || !seenIds.has(message.id)) return message;
+    if (message.status === 'seen') return message;
+    changed = true;
+    return { ...message, status: 'seen' };
+  });
+  return changed ? next : messages;
+}
+
 function parsePayload(plaintext) {
   try {
     const value = JSON.parse(fromUtf8(plaintext).trim());
@@ -179,7 +192,8 @@ export class ConversationEngine {
   }
 
   async _adopt(saved) {
-    const pruned = pruneState(saved);
+    const withSeen = saved ? { ...saved, seenSentIds: Array.isArray(saved.seenSentIds) ? saved.seenSentIds : [] } : saved;
+    const pruned = pruneState(withSeen);
     if (pruned !== saved) await this.storage.set(pruned);
     this.state = pruned;
     this.device = await SignalDevice.load(pruned.role, pruned.signal);
@@ -251,6 +265,7 @@ export class ConversationEngine {
         peerIdentity: null,
         messages: [],
         handledIds: [],
+        seenSentIds: [],
         isConnected: false,
         closeRequested: false,
         closeReceived: false,
@@ -306,6 +321,7 @@ export class ConversationEngine {
         peerIdentity: remoteBundle[3],
         messages: [],
         handledIds: [],
+        seenSentIds: [],
         isConnected: false,
         closeRequested: false,
         closeReceived: false,
@@ -525,6 +541,24 @@ export class ConversationEngine {
       if (this.state?.closeReceived) {
         await this._closeAfterRemote();
         return;
+      }
+      // Tell the other device which of its messages have been seen on this device.
+      const afterIncoming = this._require();
+      const alreadySent = new Set(afterIncoming.seenSentIds || []);
+      const seenIds = afterIncoming.messages
+        .filter((message) => !message.outgoing && message.status !== 'system' && !alreadySent.has(message.id))
+        .map((message) => message.id);
+      if (seenIds.length && afterIncoming.outgoing) {
+        try {
+          await this._enqueuePayload({ seen: { ids: seenIds } }, { kind: 'seen' });
+          const latest = this._require();
+          await this._setState({
+            ...latest,
+            seenSentIds: [...(latest.seenSentIds || []), ...seenIds].slice(-MAX_HANDLED_IDS),
+          });
+        } catch {
+          // A full outbox or missing route keeps the receipt for the next poll.
+        }
       }
       if (this.state?.pendingBind) await this._completePendingBind();
       await this._flushOutbox();
@@ -826,6 +860,16 @@ export class ConversationEngine {
         return base;
       }
       return { ...base, messages: applyReaction(base.messages, target, emoji) };
+    }
+
+    if (payload.seen && typeof payload.seen === 'object') {
+      const ids = Array.isArray(payload.seen.ids)
+        ? payload.seen.ids.filter((id) => typeof id === 'string' && MESSAGE_ID_PATTERN.test(id))
+        : [];
+      if (ids.length) {
+        return { ...base, messages: applySeen(base.messages, ids) };
+      }
+      return base;
     }
 
     if (typeof payload.text === 'string' && payload.text.trim()) {

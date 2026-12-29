@@ -66,6 +66,7 @@ data class PersistedConversation(
     val outbox: List<PendingOutgoingPacket> = emptyList(),
     val messages: List<StoredChatMessage> = emptyList(),
     val handledRelayMessageIds: List<String> = emptyList(),
+    val seenSentIds: List<String>? = null,
     val isConnected: Boolean = false,
     val closeReceived: Boolean = false,
     val localCloseRequested: Boolean = false,

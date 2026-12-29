@@ -18,6 +18,17 @@ export const SCHEMA: string[] = [
 ];
 
 const SKEW_MS = 5 * 60_000;
+const GIPHY_TIMEOUT_MS = 8_000;
+// GIFs are sent as encrypted pictures, so they must fit the picture limit.
+const MAX_GIF_BYTES = 128 * 1024;
+const GIPHY_GIF_RENDITIONS = ['fixed_height_small', 'fixed_width_small', 'fixed_height', 'fixed_width', 'downsized', 'original'];
+const gifMediaPath = (url: string): string => `/gifs/media?url=${encodeURIComponent(url)}`;
+const isTimeout = (error: unknown): boolean => {
+  const name = (error as { name?: string } | null)?.name;
+  return name === 'TimeoutError' || name === 'AbortError';
+};
+const isGiphyHost = (hostname: string): boolean =>
+  hostname.toLowerCase() === 'giphy.com' || hostname.toLowerCase().endsWith('.giphy.com');
 const MESSAGE_TTL_MS = 7 * 86_400_000;
 const DELETED_QUEUE_TTL_MS = 365 * 86_400_000;
 export const sha256 = (data: Buffer | string): string => createHash('sha256').update(data).digest('base64url');
@@ -45,7 +56,7 @@ export async function purge(db: Db, now: number): Promise<void> {
 
 export async function buildApp(
   db: Db,
-  opts: { now?: () => number; rateMax?: number; queueCap?: number; pushSender?: PushSender } = {},
+  opts: { now?: () => number; rateMax?: number; queueCap?: number; pushSender?: PushSender; giphyKey?: string } = {},
 ) {
   const now = opts.now ?? Date.now;
   const app = Fastify({ logger: false, bodyLimit: 384 * 1024, trustProxy: '127.0.0.1' }); // no request logs, so no IPs or queue IDs
@@ -184,6 +195,81 @@ export async function buildApp(
       [recipientId, new Date(now() + DELETED_QUEUE_TTL_MS)],
     );
     return reply.code(204).send();
+  });
+
+  // GIF search through GIPHY. The API key stays on the relay, and the phone talks to
+  // the relay for both the list and the GIF bytes, so GIPHY never sees the user's IP.
+  app.get<{ Querystring: { q?: string } }>('/gifs/search', { config: rateLimitConfig }, async (req, reply) => {
+    const key = opts.giphyKey?.trim();
+    if (!key) return reply.code(503).send({ error: 'gif_search_unavailable' });
+    const query = String(req.query.q ?? '').trim().slice(0, 60);
+    if (!query) return reply.send({ gifs: [] });
+    const url = `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(key)}&q=${encodeURIComponent(query)}&limit=24&rating=pg-13&lang=en`;
+    let response: Response;
+    try {
+      response = await fetch(url, { signal: AbortSignal.timeout(GIPHY_TIMEOUT_MS) });
+    } catch (error) {
+      return isTimeout(error)
+        ? reply.code(504).send({ error: 'gif_search_timeout' })
+        : reply.code(502).send({ error: 'gif_search_failed' });
+    }
+    if (!response.ok) return reply.code(502).send({ error: 'gif_search_failed' });
+    const payload = await response.json().catch(() => null) as { data?: unknown } | null;
+    const items = Array.isArray(payload?.data) ? payload.data : [];
+    const gifs = items.flatMap((item: any) => {
+      const images = item?.images ?? {};
+      const rendition = GIPHY_GIF_RENDITIONS.map((name) => images[name]).find(
+        (image: any) => image?.url && Number(image.size) > 0 && Number(image.size) <= MAX_GIF_BYTES,
+      );
+      const still = images.fixed_width_small_still ?? images.fixed_height_small_still ?? images.fixed_height_still;
+      if (!rendition?.url || !still?.url) return [];
+      const id = typeof item.id === 'string' ? item.id : '';
+      const title = typeof item.title === 'string' ? item.title.slice(0, 80) : '';
+      return [{
+        id,
+        title,
+        preview: gifMediaPath(still.url),
+        gif: gifMediaPath(rendition.url),
+      }];
+    });
+    return reply.send({ gifs });
+  });
+
+  app.get<{ Querystring: { url?: string } }>('/gifs/media', { config: rateLimitConfig }, async (req, reply) => {
+    const badUrl = { error: 'bad_gif_url' };
+    let target: URL;
+    try {
+      target = new URL(String(req.query.url ?? ''));
+    } catch {
+      return reply.code(400).send(badUrl);
+    }
+    if (
+      target.protocol !== 'https:' ||
+      target.username ||
+      target.password ||
+      !isGiphyHost(target.hostname)
+    ) {
+      return reply.code(400).send(badUrl);
+    }
+    let response: Response;
+    try {
+      // Do not follow redirects, so the request cannot leave GIPHY.
+      response = await fetch(target, { signal: AbortSignal.timeout(GIPHY_TIMEOUT_MS), redirect: 'manual' });
+    } catch (error) {
+      return isTimeout(error)
+        ? reply.code(504).send({ error: 'gif_media_timeout' })
+        : reply.code(502).send({ error: 'gif_media_failed' });
+    }
+    if (!response.ok) return reply.code(502).send({ error: 'gif_media_failed' });
+    const type = response.headers.get('content-type') ?? '';
+    const tooLarge = { error: 'gif_too_large' };
+    if (!/^image\/[a-z0-9.+-]+$/i.test(type)) return reply.code(502).send({ error: 'gif_media_failed' });
+    // Stop before reading the body if the announced size is already too big.
+    const announced = Number(response.headers.get('content-length'));
+    if (Number.isFinite(announced) && announced > MAX_GIF_BYTES) return reply.code(413).send(tooLarge);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length > MAX_GIF_BYTES) return reply.code(413).send(tooLarge);
+    return reply.type(type).header('cache-control', 'public, max-age=3600').send(bytes);
   });
   return app;
 }

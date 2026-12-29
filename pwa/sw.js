@@ -1,6 +1,6 @@
 // App-shell service worker for the PRIVORA PWA. Relay API calls are never cached.
 
-const CACHE_NAME = 'privora-shell-v26';
+const CACHE_NAME = 'privora-shell-v32';
 const SHELL_FILES = [
   './',
   './index.html',
@@ -44,7 +44,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   // Relay API traffic must always reach the network.
-  if (url.pathname.startsWith('/queues')) return;
+  if (url.pathname.startsWith('/queues') || url.pathname.startsWith('/gifs/')) return;
   // The manifest must never come from a stale cache.
   if (url.pathname.endsWith('.webmanifest')) return;
 

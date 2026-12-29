@@ -10,6 +10,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.net.URI
+import java.io.IOException
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
@@ -76,6 +77,48 @@ class RelayClient(
 
     fun deleteQueue(recipientId: String, signer: RelayRequestSigner) {
         execute("DELETE", "/queues/${pathSegment(recipientId)}", signer = signer)
+    }
+
+    fun searchGifs(query: String): List<GifResult> {
+        val request = Request.Builder().url("$baseUrl/gifs/search?q=${pathSegment(query)}").get().build()
+        try {
+            httpClient.newCall(request).execute().use { response ->
+                if (response.code == 503) throw RelayException("GIF search is not set up on the relay yet. Relay: $baseUrl")
+                if (response.code == 504) throw RelayException("GIF search timed out. Try again.")
+                if (!response.isSuccessful) throw RelayException("GIF search is not available right now. HTTP ${response.code}. Relay: $baseUrl")
+                val gifs = JsonParser.parseString(response.body?.string().orEmpty()).asJsonObject.getAsJsonArray("gifs")
+                return gifs.mapNotNull { element ->
+                    runCatching {
+                        val gif = element.asJsonObject
+                        GifResult(
+                            id = gif.get("id").asString,
+                            title = gif.get("title").asString,
+                            previewPath = gif.get("preview").asString,
+                            gifPath = gif.get("gif").asString,
+                        )
+                    }.getOrNull()
+                }
+            }
+        } catch (error: IOException) {
+            throw RelayException("Could not reach the relay at $baseUrl.")
+        }
+    }
+
+    fun fetchGif(path: String): ByteArray {
+        require(path.startsWith("/gifs/")) { "Invalid GIF address." }
+        val request = Request.Builder().url(baseUrl + path).get().build()
+        try {
+            httpClient.newCall(request).execute().use { response ->
+                if (response.code == 413) throw RelayException("This GIF is too large to send.")
+                if (response.code == 504) throw RelayException("Loading the GIF timed out. Try again.")
+                if (!response.isSuccessful) throw RelayException("Could not load the GIF. HTTP ${response.code}. Relay: $baseUrl")
+                val bytes = response.body?.bytes() ?: ByteArray(0)
+                if (bytes.isEmpty()) throw RelayException("Could not load the GIF.")
+                return bytes
+            }
+        } catch (error: IOException) {
+            throw RelayException("Could not reach the relay at $baseUrl.")
+        }
     }
 
     private fun execute(
@@ -155,3 +198,10 @@ class RelayClient(
 }
 
 class RelayException(message: String) : IllegalStateException(message)
+
+data class GifResult(
+    val id: String,
+    val title: String,
+    val previewPath: String,
+    val gifPath: String,
+)

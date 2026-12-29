@@ -30,3 +30,6 @@ services:
       # Paste the Firebase service account JSON value in the Render dashboard.
       - key: FIREBASE_SERVICE_ACCOUNT
         sync: false
+      # Paste a free GIPHY API key in the Render dashboard to turn on GIF search.
+      - key: GIPHY_API_KEY
+        sync: false

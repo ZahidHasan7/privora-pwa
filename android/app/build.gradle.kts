@@ -9,6 +9,12 @@ if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
 }
 
+// The committed google-services.json only lists the release package name, so skip
+// the (failing) debug variant processing. Push notifications stay off in debug.
+afterEvaluate {
+    tasks.findByName("processDebugGoogleServices")?.enabled = false
+}
+
 android {
     namespace = "com.privora.app"
     compileSdk = 35
@@ -18,6 +24,8 @@ android {
         System.getenv("ANDROID_NDK_ROOT"),
         (System.getenv("ANDROID_SDK_ROOT") ?: "") + "/ndk/27.1.12297006",
         (System.getenv("ANDROID_HOME") ?: "") + "/ndk/27.1.12297006",
+        System.getProperty("user.home") + "/Library/Android/sdk/ndk/27.1.12297006",
+        System.getProperty("user.home") + "/Android/Sdk/ndk/27.1.12297006",
     ).firstOrNull { it != null && File(it).isDirectory }
     if (ndkCandidate != null) {
         ndkVersion = "27.1.12297006"
@@ -133,3 +141,5 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+

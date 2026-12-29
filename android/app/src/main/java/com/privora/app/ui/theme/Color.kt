@@ -22,41 +22,40 @@ internal data class PrivoraColors(
     val errorInk: Color,
 )
 
-// Light palette. Matches pwa/styles.css :root.
-// Based on ui-ux-pro-max "Minimalism & Swiss Style": messenger blue + online green.
+// Light palette. Matches pwa/styles.css :root: warm paper with deep pine.
 internal val LightPrivoraColors = PrivoraColors(
-    ink = Color(0xFF0F172A),
-    mutedInk = Color(0xFF475569),
-    canvas = Color(0xFFF8FAFC),
-    surface = Color(0xFFFFFFFF),
-    primary = Color(0xFF2563EB),
-    primaryPressed = Color(0xFF1D4ED8),
-    primaryText = Color(0xFF2563EB),
-    onPrimary = Color(0xFFFFFFFF),
-    accent = Color(0xFFD1FAE5),
-    border = Color(0xFFE2E8F0),
-    warningBackground = Color(0xFFFFF3D9),
-    warningInk = Color(0xFF79551A),
-    errorBackground = Color(0xFFFCE8E6),
-    errorInk = Color(0xFF9A302A),
+    ink = Color(0xFF1B1A16),
+    mutedInk = Color(0xFF6C6659),
+    canvas = Color(0xFFF4F1EA),
+    surface = Color(0xFFFFFDF8),
+    primary = Color(0xFF1F5147),
+    primaryPressed = Color(0xFF173D35),
+    primaryText = Color(0xFF1F5147),
+    onPrimary = Color(0xFFFFFDF8),
+    accent = Color(0xFFE3EBE4),
+    border = Color(0xFFE4DED2),
+    warningBackground = Color(0xFFFBF3E2),
+    warningInk = Color(0xFF74541B),
+    errorBackground = Color(0xFFFBEAE5),
+    errorInk = Color(0xFF93372C),
 )
 
-// Dark palette. Matches pwa/styles.css :root[data-theme="dark"].
+// Dark palette. Matches pwa/styles.css :root[data-theme="dark"]: true black with soft sage.
 internal val DarkPrivoraColors = PrivoraColors(
-    ink = Color(0xFFE2E8F0),
-    mutedInk = Color(0xFF94A3B8),
-    canvas = Color(0xFF0F172A),
-    surface = Color(0xFF1E293B),
-    primary = Color(0xFF3B82F6),
-    primaryPressed = Color(0xFF2563EB),
-    primaryText = Color(0xFF60A5FA),
+    ink = Color(0xFFECE8DF),
+    mutedInk = Color(0xFF9C968A),
+    canvas = Color(0xFF000000),
+    surface = Color(0xFF131312),
+    primary = Color(0xFF2C6A5B),
+    primaryPressed = Color(0xFF235749),
+    primaryText = Color(0xFF93C9B6),
     onPrimary = Color(0xFFFFFFFF),
-    accent = Color(0xFF134E4A),
-    border = Color(0xFF334155),
-    warningBackground = Color(0xFF3A2F14),
-    warningInk = Color(0xFFF0D79B),
-    errorBackground = Color(0xFF3D1F1C),
-    errorInk = Color(0xFFF4B4AE),
+    accent = Color(0xFF1B2A25),
+    border = Color(0xFF262522),
+    warningBackground = Color(0xFF2B2414),
+    warningInk = Color(0xFFE8CF9C),
+    errorBackground = Color(0xFF2E1C18),
+    errorInk = Color(0xFFF0B3A8),
 )
 
 internal val LocalPrivoraColors = staticCompositionLocalOf { LightPrivoraColors }

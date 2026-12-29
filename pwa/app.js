@@ -121,6 +121,12 @@ const ui = {
   replyTo: null,
   viewOncePhoto: false,
   openedViewOnce: null,
+  pictureMenuOpen: false,
+  gifOpen: false,
+  gifQuery: '',
+  gifResults: [],
+  gifLoading: false,
+  gifError: '',
   error: '',
   notice: '',
   safetyNumber: '',
@@ -247,6 +253,166 @@ async function prepareImage(file) {
     source.close?.();
   }
   throw new Error('This picture is too large. Choose a smaller one.');
+}
+
+async function gifRequest(path) {
+  const relayUrl = engine.state?.relayUrl;
+  if (!relayUrl) throw new Error('The relay address is not available yet.');
+  const response = await fetch(`${relayUrl}${path}`);
+  if (response.status === 503) throw new Error('GIF search is not set up on the relay yet.');
+  if (response.status === 504) throw new Error('GIPHY timed out. Try again.');
+  if (response.status === 413) throw new Error('This GIF is too large to send.');
+  if (!response.ok) throw new Error('GIPHY is not available right now.');
+  return response;
+}
+
+async function handleGifSearch() {
+  const query = ui.gifQuery.trim();
+  if (!query || ui.gifLoading) return;
+  ui.gifLoading = true;
+  ui.gifError = '';
+  render();
+  try {
+    const response = await gifRequest(`/gifs/search?q=${encodeURIComponent(query)}`);
+    const data = await response.json();
+    ui.gifResults = Array.isArray(data.gifs) ? data.gifs : [];
+    if (!ui.gifResults.length) ui.gifError = 'No GIFs found.';
+  } catch (error) {
+    ui.gifResults = [];
+    ui.gifError = error?.message || 'Could not load GIFs.';
+  } finally {
+    ui.gifLoading = false;
+    render();
+  }
+}
+
+async function handleGifSelected(gif) {
+  if (ui.sending || ui.gifLoading) return;
+  ui.gifError = '';
+  ui.notice = 'Sending GIF…';
+  ui.sending = true;
+  render();
+  try {
+    const response = await gifRequest(gif.gif);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) throw new Error('This GIF is too large to send.');
+    await mutate(() => engine.sendImage({ data: bytesToBase64(bytes), mime: 'image/gif', viewOnce: false }));
+    ui.gifOpen = false;
+    ui.gifResults = [];
+    ui.gifQuery = '';
+  } catch (error) {
+    ui.gifError = error?.message || 'The GIF was not sent.';
+  } finally {
+    ui.sending = false;
+    ui.notice = '';
+    render();
+  }
+}
+
+function gifPanel() {
+  return h(
+    'div',
+    { class: 'gif-overlay', role: 'dialog', 'aria-label': 'GIF search' },
+    h(
+      'div',
+      { class: 'gif-sheet' },
+      h(
+        'div',
+        { class: 'gif-head' },
+        h('div', { class: 'card-heading', text: 'GIFs from GIPHY' }),
+        secondaryButton('Close', () => {
+          ui.gifOpen = false;
+          ui.gifError = '';
+          render();
+        }, { className: 'view-once-button' }),
+      ),
+      h(
+        'div',
+        { class: 'gif-search-row' },
+        h('input', {
+          id: 'gif-search-input',
+          class: 'text-field',
+          type: 'search',
+          placeholder: 'Search GIFs',
+          value: ui.gifQuery,
+          oninput: (event) => {
+            ui.gifQuery = event.target.value;
+            const button = document.getElementById('gif-search-button');
+            if (button) button.disabled = ui.gifLoading || !ui.gifQuery.trim();
+          },
+          onkeydown: (event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              handleGifSearch();
+            }
+          },
+        }),
+        primaryButton(ui.gifLoading ? '…' : 'Search', handleGifSearch, {
+          id: 'gif-search-button',
+          disabled: ui.gifLoading || !ui.gifQuery.trim(),
+        }),
+      ),
+      ui.gifError ? h('p', { class: 'body-text', text: ui.gifError }) : null,
+      h(
+        'div',
+        { class: 'gif-grid' },
+        ui.gifResults.map((gif) =>
+          h(
+            'button',
+            {
+              class: 'gif-item',
+              type: 'button',
+              'aria-label': `Send GIF ${gif.title || ''}`.trim(),
+              onclick: () => handleGifSelected(gif),
+            },
+            h('img', {
+              src: `${engine.state.relayUrl}${gif.preview}`,
+              alt: gif.title || 'GIF',
+              loading: 'lazy',
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function handlePictureChoice(viewOnce) {
+  ui.pictureMenuOpen = false;
+  ui.viewOncePhoto = viewOnce === true;
+  render();
+  setTimeout(() => document.getElementById('image-input')?.click(), 0);
+}
+
+function pictureMenu() {
+  const connected = Boolean(engine.state?.isConnected);
+  return h(
+    'div',
+    { class: 'gif-overlay', role: 'dialog', 'aria-label': 'Picture options' },
+    h(
+      'div',
+      { class: 'gif-sheet' },
+      h(
+        'div',
+        { class: 'gif-head' },
+        h('div', { class: 'card-heading', text: 'Send a picture' }),
+        secondaryButton('Close', () => {
+          ui.pictureMenuOpen = false;
+          render();
+        }, { className: 'view-once-button' }),
+      ),
+      h(
+        'div',
+        { class: 'button-row' },
+        primaryButton('Picture', () => handlePictureChoice(false), {
+          disabled: !connected || ui.sending || ui.loading || ui.recording,
+        }),
+        secondaryButton('View once', () => handlePictureChoice(true), {
+          disabled: !connected || ui.sending || ui.loading || ui.recording,
+        }),
+      ),
+    ),
+  );
 }
 
 async function handleImageSelected(event) {
@@ -765,7 +931,7 @@ function applyTheme() {
   const dark = currentTheme() === 'dark';
   document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
   const meta = document.getElementById('theme-color');
-  if (meta) meta.setAttribute('content', dark ? '#0E1614' : '#1F5147');
+  if (meta) meta.setAttribute('content', dark ? '#000000' : '#1F5147');
 }
 
 function toggleTheme() {
@@ -1083,6 +1249,38 @@ function joinScreen() {
   );
 }
 
+function linkifyText(text) {
+  const urlPattern = /(https?:\/\/[^\s<]+|www\.[^\s<]+)/gi;
+  const nodes = [];
+  let last = 0;
+  let match;
+  while ((match = urlPattern.exec(text)) !== null) {
+    if (match.index > last) nodes.push(document.createTextNode(text.slice(last, match.index)));
+    let url = match[0];
+    let trailing = '';
+    while (url.length > 0 && '.,!?;:'.includes(url[url.length - 1])) {
+      trailing = url[url.length - 1] + trailing;
+      url = url.slice(0, -1);
+    }
+    if (url) {
+      const href = url.toLowerCase().startsWith('www.') ? `https://${url}` : url;
+      const link = document.createElement('a');
+      link.href = href;
+      link.textContent = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.className = 'message-link';
+      nodes.push(link);
+    } else {
+      nodes.push(document.createTextNode(match[0]));
+    }
+    if (trailing) nodes.push(document.createTextNode(trailing));
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) nodes.push(document.createTextNode(text.slice(last)));
+  return nodes;
+}
+
 function messageBubble(message) {
   if (message.status === 'system') {
     return h('div', { class: 'system-row' }, h('span', { text: message.text }));
@@ -1159,7 +1357,7 @@ function messageBubble(message) {
             }),
             h('span', { class: 'voice-label', text: 'Voice' }),
           )
-      : h('div', { class: 'message-text', text: message.text });
+      : h('div', { class: 'message-text' }, ...linkifyText(message.text));
   const replySnippetText = replyPreviewText(message.replyTo);
   const timeLabel = formatMessageTime(message.time);
   const meta = timeLabel ? `${timeLabel} · ${message.status.toUpperCase()}` : message.status.toUpperCase();
@@ -1338,19 +1536,24 @@ function conversationScreen() {
     h(
       'div',
       { class: 'chat-actions' },
-      compactButton('Voice', startRecording, {
+      compactButton('🎤 Voice', startRecording, {
         disabled: !connected || ui.sending || ui.loading || ui.recording,
       }),
-      compactButton('Picture', () => document.getElementById('image-input')?.click(), {
-        disabled: !connected || ui.sending || ui.loading || ui.recording,
-      }),
-      compactButton(ui.viewOncePhoto ? 'Once: on' : 'View once', () => {
-        ui.viewOncePhoto = !ui.viewOncePhoto;
+      compactButton('📷 Picture', () => {
+        ui.pictureMenuOpen = true;
+        ui.gifOpen = false;
         render();
       }, {
         disabled: !connected || ui.sending || ui.loading || ui.recording,
       }),
-      compactButton('Verify', handleVerify, { disabled: ui.loading }),
+      compactButton('🎞 GIF', () => {
+        ui.gifOpen = !ui.gifOpen;
+        ui.gifError = '';
+        render();
+      }, {
+        disabled: !connected || ui.sending || ui.loading || ui.recording,
+      }),
+      compactButton('🔐 Verify', handleVerify, { disabled: ui.loading }),
     ),
     ui.recording
       ? h(
@@ -1407,6 +1610,8 @@ function conversationScreen() {
           text: `Pictures and voice are saved on this device up to ${MAX_MEDIA_BYTES / (1024 * 1024)} MB or ${MAX_MEDIA_ITEMS} items. Older ones are removed first.`,
         })
       : null,
+    ui.pictureMenuOpen ? pictureMenu() : null,
+    ui.gifOpen ? gifPanel() : null,
   );
 }
 

@@ -12,7 +12,8 @@ const db: Db = process.env.DATABASE_URL ? new pg.Pool({ connectionString: proces
 for (const sql of SCHEMA) await db.query(sql);
 const pushSender = createFcmSenderFromEnv();
 if (!pushSender) console.log('FCM push notifications are off: FIREBASE_SERVICE_ACCOUNT is not set');
-const app = await buildApp(db, { pushSender: pushSender ?? undefined });
+const app = await buildApp(db, { pushSender: pushSender ?? undefined, giphyKey: process.env.GIPHY_API_KEY });
+if (!process.env.GIPHY_API_KEY) console.log('GIF search is off: GIPHY_API_KEY is not set');
 setInterval(() => purge(db, Date.now()).catch(() => console.error('purge failed')), 60_000);
 
 // Serve the installable web app from the same origin as the relay API.

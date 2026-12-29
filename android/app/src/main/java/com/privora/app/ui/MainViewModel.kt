@@ -9,6 +9,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.privora.app.BuildConfig
 import com.privora.app.data.crypto.InviteCodec
+import com.privora.app.data.network.GifResult
 import com.privora.app.data.storage.EncryptedKeyValueStore
 import com.privora.app.data.storage.PersistentSignalProtocolStore
 import com.privora.app.domain.crypto.LibSignalProtocolEngine
@@ -58,6 +59,11 @@ internal data class PrivoraUiState(
     val replyToMessageId: String? = null,
     val safetyNumber: String = "",
     val themePreference: String? = null,
+    val gifOpen: Boolean = false,
+    val gifQuery: String = "",
+    val gifResults: List<GifResult> = emptyList(),
+    val gifLoading: Boolean = false,
+    val gifError: String = "",
 )
 
 internal class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -230,6 +236,7 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
                     mutableState.update { current ->
                         current.copy(draftMessage = "", replyToMessageId = null, isLoading = false, statusIsError = false)
                     }
+                    flushAfterSend()
                 }
                 .onFailure(::showError)
         }
@@ -247,10 +254,74 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
             }
                 .onSuccess {
                     mutableState.update { current -> current.copy(isLoading = false, statusIsError = false) }
+                    flushAfterSend()
                 }
                 .onFailure(::showError)
         }
     }
+
+    private fun flushAfterSend() = viewModelScope.launch { runCatching { repository.flushPending() } }
+
+    fun openGifs() {
+        mutableState.update { it.copy(gifOpen = true, gifError = "") }
+    }
+
+    fun closeGifs() {
+        mutableState.update { it.copy(gifOpen = false, gifError = "") }
+    }
+
+    fun setGifQuery(value: String) {
+        mutableState.update { it.copy(gifQuery = value) }
+    }
+
+    fun searchGifs() {
+        val query = mutableState.value.gifQuery.trim()
+        if (query.isEmpty() || mutableState.value.gifLoading) return
+        mutableState.update { it.copy(gifLoading = true, gifError = "") }
+        viewModelScope.launch {
+            runCatching { repository.searchGifs(query) }
+                .onSuccess { gifs ->
+                    mutableState.update {
+                        it.copy(
+                            gifResults = gifs,
+                            gifLoading = false,
+                            gifError = if (gifs.isEmpty()) "No GIFs found." else "",
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    mutableState.update {
+                        it.copy(
+                            gifResults = emptyList(),
+                            gifLoading = false,
+                            gifError = error.message ?: "Could not load GIFs.",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun sendGif(gif: GifResult) {
+        if (!mutableState.value.isConnected || mutableState.value.gifLoading) return
+        mutableState.update { it.copy(gifLoading = true, gifError = "") }
+        viewModelScope.launch {
+            runCatching { repository.sendGif(gif.gifPath) }
+                .onSuccess {
+                    mutableState.update {
+                        it.copy(gifLoading = false, gifOpen = false, gifQuery = "", gifResults = emptyList())
+                    }
+                    flushAfterSend()
+                }
+                .onFailure { error ->
+                    mutableState.update {
+                        it.copy(gifLoading = false, gifError = error.message ?: "The GIF was not sent.")
+                    }
+                }
+        }
+    }
+
+    suspend fun loadGifPreview(path: String): ByteArray? =
+        runCatching { repository.fetchGif(path) }.getOrNull()
 
     fun openViewOnce(messageId: String) {
         viewModelScope.launch {
@@ -267,6 +338,7 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
             runCatching { repository.sendVoice(audioBase64, mime, durationSeconds) }
                 .onSuccess {
                     mutableState.update { current -> current.copy(isLoading = false, statusIsError = false) }
+                    flushAfterSend()
                 }
                 .onFailure(::showError)
         }
@@ -276,6 +348,7 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         if (!mutableState.value.isConnected) return
         viewModelScope.launch {
             runCatching { repository.sendReaction(messageId, emoji) }
+                .onSuccess { flushAfterSend() }
                 .onFailure(::showError)
         }
     }

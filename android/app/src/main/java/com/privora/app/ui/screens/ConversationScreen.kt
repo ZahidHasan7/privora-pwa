@@ -3,14 +3,20 @@ package com.privora.app.ui.screens
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
 import android.net.Uri
 import android.text.format.DateFormat
+import android.widget.ImageView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +33,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,6 +42,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.animation.core.Animatable
@@ -45,19 +53,30 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import com.privora.app.data.crypto.CryptoPrimitives
+import com.privora.app.data.network.GifResult
 import com.privora.app.domain.model.StoredChatMessage
 import com.privora.app.domain.model.REACTION_EMOJIS
 import com.privora.app.ui.PrivoraUiState
@@ -108,6 +127,12 @@ internal fun ConversationScreen(
     onClearReply: () -> Unit = {},
     onSendVoice: (String, String, Double) -> Unit,
     onPickPicture: (Uri, Boolean) -> Unit,
+    onOpenGifs: () -> Unit,
+    onCloseGifs: () -> Unit,
+    onGifQueryChange: (String) -> Unit,
+    onSearchGifs: () -> Unit,
+    onSendGif: (GifResult) -> Unit,
+    onLoadGif: suspend (String) -> ByteArray?,
     onOpenViewOnce: (String) -> Unit,
     onReact: (String, String) -> Unit,
     onEndConversation: () -> Unit,
@@ -123,6 +148,7 @@ internal fun ConversationScreen(
     var voiceError by remember { mutableStateOf("") }
     var reactingId by remember { mutableStateOf<String?>(null) }
     var openedViewOnceId by remember { mutableStateOf<String?>(null) }
+    var pictureMenuOpen by remember { mutableStateOf(false) }
 
     val finishRecording: () -> Unit = {
         val recording = recorder.stop()
@@ -394,25 +420,25 @@ internal fun ConversationScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CompactAction(
-                    text = "Voice",
+                    text = "🎤 Voice",
                     onClick = startRecording,
                     modifier = Modifier.weight(1f),
                     enabled = state.isConnected && !state.isLoading,
                 )
                 CompactAction(
-                    text = "Picture",
-                    onClick = { pendingViewOnce = false; imagePicker.launch("image/*") },
+                    text = "📷 Picture",
+                    onClick = { pictureMenuOpen = true },
                     modifier = Modifier.weight(1f),
                     enabled = state.isConnected && !state.isLoading,
                 )
                 CompactAction(
-                    text = "Pic once",
-                    onClick = { pendingViewOnce = true; imagePicker.launch("image/*") },
+                    text = "🎞 GIF",
+                    onClick = onOpenGifs,
                     modifier = Modifier.weight(1f),
                     enabled = state.isConnected && !state.isLoading,
                 )
                 CompactAction(
-                    text = "Verify",
+                    text = "🔐 Verify",
                     onClick = onVerify,
                     modifier = Modifier.weight(1f),
                     enabled = !state.isLoading,
@@ -426,6 +452,202 @@ internal fun ConversationScreen(
             enabled = !state.isLoading,
         )
     }
+
+    if (state.gifOpen) {
+        GifPickerDialog(
+            state = state,
+            onClose = onCloseGifs,
+            onQueryChange = onGifQueryChange,
+            onSearch = onSearchGifs,
+            onSend = onSendGif,
+            onLoadGif = onLoadGif,
+        )
+    }
+
+    if (pictureMenuOpen) {
+        Dialog(onDismissRequest = { pictureMenuOpen = false }) {
+            Surface(shape = RoundedCornerShape(20.dp), color = Surface) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Send a picture", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        CompactAction(text = "Close", onClick = { pictureMenuOpen = false })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CompactAction(
+                            text = "Picture",
+                            onClick = {
+                                pictureMenuOpen = false
+                                pendingViewOnce = false
+                                imagePicker.launch("image/*")
+                            },
+                            modifier = Modifier.weight(1f),
+                            enabled = state.isConnected && !state.isLoading,
+                        )
+                        CompactAction(
+                            text = "View once",
+                            onClick = {
+                                pictureMenuOpen = false
+                                pendingViewOnce = true
+                                imagePicker.launch("image/*")
+                            },
+                            modifier = Modifier.weight(1f),
+                            enabled = state.isConnected && !state.isLoading,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GifPickerDialog(
+    state: PrivoraUiState,
+    onClose: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    onSend: (GifResult) -> Unit,
+    onLoadGif: suspend (String) -> ByteArray?,
+) {
+    Dialog(onDismissRequest = onClose) {
+        Surface(shape = RoundedCornerShape(20.dp), color = Surface) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("GIFs from GIPHY", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    CompactAction(text = "Close", onClick = onClose)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = state.gifQuery,
+                        onValueChange = onQueryChange,
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        enabled = !state.gifLoading,
+                        placeholder = { Text("Search GIFs") },
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                    )
+                    CompactAction(
+                        text = if (state.gifLoading) "…" else "Search",
+                        onClick = onSearch,
+                        enabled = !state.gifLoading && state.gifQuery.isNotBlank(),
+                    )
+                }
+                if (state.gifError.isNotBlank()) {
+                    Text(state.gifError, color = ErrorInk, fontSize = 12.sp)
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(state.gifResults, key = { it.id }) { gif ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !state.gifLoading) { onSend(gif) }
+                                .padding(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            GifPreview(path = gif.previewPath, onLoadGif = onLoadGif)
+                            Text(gif.title.ifBlank { "GIF" }, color = Ink, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GifPreview(path: String, onLoadGif: suspend (String) -> ByteArray?) {
+    val bitmap = produceState<ImageBitmap?>(null, path) {
+        val bytes = onLoadGif(path)
+        value = bytes?.let { data ->
+            runCatching { BitmapFactory.decodeByteArray(data, 0, data.size)?.asImageBitmap() }.getOrNull()
+        }
+    }.value
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.heightIn(min = 56.dp, max = 96.dp).fillMaxWidth(0.4f).clip(RoundedCornerShape(10.dp)),
+        )
+    } else {
+        Box(
+            modifier = Modifier.heightIn(min = 56.dp).fillMaxWidth(0.4f).background(Canvas, RoundedCornerShape(10.dp)),
+        )
+    }
+}
+
+@Composable
+private fun MessageImage(
+    bytes: ByteArray?,
+    mime: String?,
+    contentDescription: String,
+    textColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    if (bytes == null) {
+        Text("Picture could not be shown.", color = textColor, fontSize = 13.sp)
+        return
+    }
+    if (mime == "image/gif") {
+        val drawable = remember(bytes) {
+            runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) }.getOrNull()
+        }
+        if (drawable is AnimatedImageDrawable) {
+            LaunchedEffect(drawable) { drawable.start() }
+            AndroidView(
+                factory = { context ->
+                    ImageView(context).apply {
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        adjustViewBounds = true
+                    }
+                },
+                update = { view -> view.setImageDrawable(drawable) },
+                modifier = modifier,
+            )
+            return
+        }
+    }
+    val bitmap = remember(bytes) {
+        runCatching { ImageCompressor.decodeOriented(bytes)?.asImageBitmap() }.getOrNull()
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = modifier,
+        )
+    } else {
+        Text("Picture could not be shown.", color = textColor, fontSize = 13.sp)
+    }
 }
 
 private fun replySnippet(message: StoredChatMessage?): String {
@@ -436,6 +658,46 @@ private fun replySnippet(message: StoredChatMessage?): String {
         else -> message.text.trim().ifEmpty { "Message" }
     }
     return if (text.length > 60) text.take(60) + "…" else text
+}
+
+@Composable
+private fun linkifyMessageText(text: String, linkColor: Color): androidx.compose.ui.text.AnnotatedString {
+    val uriHandler = LocalUriHandler.current
+    return remember(text, linkColor, uriHandler) {
+        buildAnnotatedString {
+            val urlRegex = Regex("(https?://[^\\s<]+|www\\.[^\\s<]+)", RegexOption.IGNORE_CASE)
+            var last = 0
+            urlRegex.findAll(text).forEach { match ->
+                if (match.range.first > last) append(text.substring(last, match.range.first))
+                var url = match.value
+                var trailing = ""
+                while (url.isNotEmpty() && url.last() in ".,!?;:") {
+                    trailing = url.last() + trailing
+                    url = url.dropLast(1)
+                }
+                if (url.isNotEmpty()) {
+                    val href = if (url.startsWith("www.", ignoreCase = true)) "https://$url" else url
+                    val style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+                    val start = length
+                    append(url)
+                    addLink(
+                        LinkAnnotation.Url(
+                            url = href,
+                            styles = TextLinkStyles(style),
+                            linkInteractionListener = { _ -> uriHandler.openUri(href) },
+                        ),
+                        start,
+                        length,
+                    )
+                } else {
+                    append(match.value)
+                }
+                if (trailing.isNotEmpty()) append(trailing)
+                last = match.range.last + 1
+            }
+            if (last < text.length) append(text.substring(last))
+        }
+    }
 }
 
 @Composable
@@ -492,25 +754,18 @@ private fun ChatMessageBubble(
                             message.viewed == true -> Text("Photo · Opened", color = textColor, fontSize = 13.sp)
                             message.imageBase64.isNullOrBlank() -> Text("View once photo · Not available", color = textColor, fontSize = 13.sp)
                             viewOnceOpen -> {
-                                val imageData = message.imageBase64
-                                val bitmap = remember(message.id) {
-                                    runCatching {
-                                        val bytes = CryptoPrimitives.base64Decode(imageData)
-                                        ImageCompressor.decodeOriented(bytes)?.asImageBitmap()
-                                    }.getOrNull()
+                                val imageBytes = remember(message.id) {
+                                    message.imageBase64?.let { data ->
+                                        runCatching { CryptoPrimitives.base64Decode(data) }.getOrNull()
+                                    }
                                 }
-                                if (bitmap != null) {
-                                    Image(
-                                        bitmap = bitmap,
-                                        contentDescription = "View once photo",
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp)),
-                                    )
-                                } else {
-                                    Text("Picture could not be shown.", color = textColor, fontSize = 13.sp)
-                                }
+                                MessageImage(
+                                    bytes = imageBytes,
+                                    mime = message.imageMime,
+                                    contentDescription = "View once photo",
+                                    textColor = textColor,
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)),
+                                )
                                 CompactAction(
                                     text = "Close photo",
                                     onClick = onCloseViewOnce,
@@ -523,27 +778,18 @@ private fun ChatMessageBubble(
                             )
                         }
                     } else {
-                        val imageData = message.imageBase64
-                        val bitmap = remember(message.id) {
-                            imageData?.let { data ->
-                                runCatching {
-                                    val bytes = CryptoPrimitives.base64Decode(data)
-                                    ImageCompressor.decodeOriented(bytes)?.asImageBitmap()
-                                }.getOrNull()
+                        val imageBytes = remember(message.id) {
+                            message.imageBase64?.let { data ->
+                                runCatching { CryptoPrimitives.base64Decode(data) }.getOrNull()
                             }
                         }
-                        if (bitmap != null) {
-                            Image(
-                                bitmap = bitmap,
-                                contentDescription = "Encrypted picture",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp)),
-                            )
-                        } else {
-                            Text("Picture could not be shown.", color = textColor, fontSize = 13.sp)
-                        }
+                        MessageImage(
+                            bytes = imageBytes,
+                            mime = message.imageMime,
+                            contentDescription = "Encrypted picture",
+                            textColor = textColor,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)),
+                        )
                     }
                 } else if (message.kind == "voice") {
                     val duration = message.audioDurationSec ?: 0.0
@@ -577,7 +823,12 @@ private fun ChatMessageBubble(
                         )
                     }
                 } else {
-                    Text(message.text, color = textColor, fontSize = 14.sp, lineHeight = 20.sp)
+                    Text(
+                        text = linkifyMessageText(message.text, textColor),
+                        color = textColor,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    )
                 }
                 Row(
                     modifier = Modifier.align(Alignment.End).padding(top = 5.dp),
